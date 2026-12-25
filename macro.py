@@ -78,6 +78,11 @@ def check_stop():
         raise KeyboardInterrupt
 
 
+def still_field(h):
+    """The hunt screen is still up: a missed minimap read is not an unknown window."""
+    return h is not None and (sight.field(h) or sight.own(h))
+
+
 def touch(*args):
     check_stop()
     if not focused():
@@ -368,7 +373,7 @@ def main():
         coach.data["shop_at"] = 0      # started by hand: look now; the launcher restarts often and keeps the schedule
     started = saved = told = playing = time.time()
     last = kills = ticks = alert = 0
-    yielded = False
+    yielded = relocated = False
     while not args.minutes or time.time()-started < args.minutes*60:
         check_stop()
         if managed and (STATE/"reload.flag").exists():
@@ -388,7 +393,7 @@ def main():
             say("다시 사냥")
             yielded = False
         if h is not None and (sight.field(h) or sight.own(h) and now-bot.seen_at < 2) and bot.tick(h, now):
-            playing = now
+            playing, relocated = now, False
             calm = not bot.foes and bot.health > .5
             # The red "!" on the shop roof means something is free now; a few frames in a row, not more than every 5 min.
             alert = alert+1 if sight.shop_alert(h) else 0
@@ -416,8 +421,13 @@ def main():
             if closed:
                 say("닫음", closed)
             elif now-playing > 15:
-                say("미확인 화면, 중지")
-                return
+                if not relocated and still_field(half(grab())):
+                    say("위치 다시 잡음")      # walked elsewhere by the owner or a death: look afresh, once
+                    bot.forget()
+                    relocated, playing = True, now
+                else:
+                    say("미확인 화면, 중지")     # the launcher starts a fresh run
+                    return
             time.sleep(.7)
             last = time.monotonic()
         if now-saved > 20:

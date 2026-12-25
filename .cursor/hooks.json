@@ -7,6 +7,9 @@
     "beforeMCPExecution": [
       { "command": "python .cursor/hooks/guard.py mcp", "failClosed": true }
     ],
+    "preToolUse": [
+      { "command": "python .cursor/hooks/guard.py write", "matcher": "Write" }
+    ],
     "stop": [
       { "command": "python .cursor/hooks/guard.py stop", "timeout": 120, "loop_limit": 3 }
     ]

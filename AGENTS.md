@@ -21,6 +21,22 @@
 | `test_hunt.py`, `test_macro.py` | 테스트 |
 | `run_forever.py`, `*.cmd`, `record.py` | 런처, 녹화 |
 
+## 작업 순환 (서브에이전트)
+
+`.cursor/agents/`에 셋이 있다. 코드를 고치는 건 메인 에이전트만, 한 번에 한 항목.
+
+1. `chammado-analyst` (읽기 전용): 증거로 원인과 먼저 만들 실패 테스트를 받는다. 분석은 여러 개를 동시에 돌려도 된다.
+2. 메인: 아래 "일하는 방법"대로 고친다.
+3. `chammado-verifier`: 통과할 때까지 고친다.
+4. `chammado-phone`: 폰이 연결돼 있으면 실제로 확인한다. 폰은 한 번에 하나만 쓴다.
+5. `TODO.md`에 결과를 적고 다음 항목.
+
+## 빨리 적용하기
+
+- 학습 실행: `.\train.cmd` (창 없이 계속 돈다). 기록은 `shots/training.log`, 끄기는 `.\stop.cmd`.
+- 학습 중에 고쳤으면 `--check` 통과 뒤 `New-Item shots\reload.flag`. 실행기가 새 코드로 바로 다시 시작한다.
+- 봇은 한 번에 하나만. `macro.py`를 직접 돌리기 전에 학습을 끈다.
+
 ## 일하는 방법
 
 1. 증거부터 본다: `shots/training.log`, `shots/trace.jsonl`, 저장된 화면. 추측으로 고치지 않는다.
@@ -33,6 +49,7 @@
 
 - 실행: `python -u macro.py --minutes 5 --trace`. 게임을 띄우고 바로 조작한다. 터미널 출력이 기록이다("장비 N 확인/실패", "길 막힘", 1분마다 처치 수).
 - 화면 저장: `python -c "import macro; open('shots/now.png','wb').write(macro.sh('exec-out','screencap','-p'))"`
+- `shots/phone_ok` 파일이 있으면 폰 명령이 승인 없이 돌아간다. 이 파일은 사용자만 만들고 지운다.
 - 짧게 돌리고 결과를 본 뒤 다음 실행. 사용자가 게임 중이면 손 뗀다. 네가 시작한 실행만 끈다.
 
 ## 반드시 지킬 것
@@ -42,7 +59,7 @@
 - 커밋, 푸시, 되돌리기, 설치, 다운로드, `shots/` 삭제는 사용자가 시킬 때만.
 - `.cursor/`는 사용자 허락 없이 고치지 않는다.
 
-`.cursor/hooks.json`의 훅이 일부를 강제한다. 폰·커밋·삭제·설치 명령은 승인을 묻고, 작업을 끝낼 때 `--check`가 실패하면 다시 고치라고 돌려보낸다.
+`.cursor/hooks.json`의 훅이 일부를 강제한다. 폰(`shots/phone_ok`가 없을 때)·커밋·삭제·설치 명령은 승인을 묻고, 허용 파일 만들기는 막고, 작업 끝에 `--check`가 실패하면 다시 고치라고 돌려보낸다.
 
 ## 사용자가 원하는 게임 동작
 

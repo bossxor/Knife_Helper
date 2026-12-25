@@ -50,6 +50,138 @@ class Moving(unittest.TestCase):
         g.run(1)
         self.assertEqual(g.bot.goal, "1-1")
 
+    def test_weapon_icon_does_not_outrank_the_goal_room(self):
+        # 10:04 phone run: goal 3-1, room 3-3, swapped for a 무기 icon, then entered 3-1.
+        pitch = world.PITCH
+        g = simulate.Game([("적", 1100, 2*pitch+60), ("무기", 1400, 3*pitch+8)],
+                          at=(1880, pitch+70))
+        held = []
+
+        def watch(game):
+            if game.bot.goal == "3-1" and game.bot.room == "3-3":
+                held.append(game.kind)
+
+        with patch.object(hunt.sight, "ranks", lambda h, x, y: (-2, -2, 2)):
+            g.run(8, watch=watch)
+        self.assertIn("3-1", g.visits)
+        self.assertTrue(held)
+        self.assertEqual(len(set(held)), 1)
+
+    def test_later_room_goes_back_to_an_earlier_live_room(self):
+        # Start in 3-3 with a weapon here and a live enemy still in 3-1: finish 3-1 before chapter 4.
+        pitch = world.PITCH
+        g = simulate.Game([("적", 1100, 2*pitch+60), ("무기", 1400, 3*pitch+8)],
+                          at=(1400, 3*pitch+70))
+        with patch.object(hunt.sight, "ranks", lambda h, x, y: (-2, -2, 2)):
+            g.run(16)
+        self.assertIn("3-1", g.visits)
+        self.assertLess(g.visits.index("3-1"), next(i for i, room in enumerate(g.visits) if room.startswith("4")))
+        self.assertIsNotNone(g.enemies[0]["dead"])
+
+    def test_goes_to_stage_7_when_earlier_rooms_are_clear(self):
+        # User: stage 7 must be visited. next_goal used to skip every 7-x room.
+        row, l, r = ATLAS.rooms["6-4"]
+        g = simulate.Game([], at=((l+r)/2, row*world.PITCH+70))
+        g.run(0.3)
+        x = 2500
+        y = ATLAS.rooms["7-1"][0]*world.PITCH+70
+        g.bot.targets.items.append(dict(x=x, y=y, hx=x, hy=y, kind="적", seen=g.t, n=9,
+                                        dead=None, wait=None, rest=0, lost=0))
+        for name in ATLAS.order:
+            if name.startswith("7"):
+                continue
+            for px in g.bot.pieces(name):
+                g.bot.glance[f"{name}/{px:.0f}"] = round(g.t)
+        self.assertEqual(g.bot.room, "6-4")
+        g.bot.entered.update(n for n in ATLAS.order if n.startswith("6"))
+        self.assertEqual(g.bot.next_goal(g.t), "7-1")
+
+    def test_visits_1_5_before_returning_to_an_earlier_live_room(self):
+        # 11:55 phone: after 1-4 the goal went to 1-1 and the grey boss room 1-5 was never entered.
+        pitch = world.PITCH
+        row, l, r = ATLAS.rooms["1-4"]
+        g = simulate.Game([("적", 500, 60), ("보스", 1380, ATLAS.rooms["1-5"][0]*pitch+70)],
+                          at=((l+r)/2, row*pitch+70), life=1.0)
+        with patch.object(hunt.sight, "ranks", lambda h, x, y: (-1, -1, 2)):
+            g.run(0.5)
+            now = g.t
+            g.bot.targets.items.append(dict(x=500, y=60, hx=500, hy=60, kind="적", seen=now, n=9,
+                                            dead=None, wait=None, rest=0, lost=0))
+            for px in g.bot.pieces("1-5"):
+                g.bot.glance[f"1-5/{px:.0f}"] = round(now)
+            g.bot.entered.update(["1-1", "1-2", "1-3", "1-4"])
+            self.assertEqual(g.bot.next_goal(now), "1-5")
+            g.run(20)
+        self.assertIn("1-5", g.visits)
+        self.assertIsNotNone(g.enemies[1]["dead"])
+
+    def test_does_not_leave_the_room_while_an_enemy_is_alive(self):
+        # 10:59 phone: 3-1 still had live enemies when the goal jumped back to 2-3.
+        # Earlier-room markers are already remembered, as in skill.json.
+        pitch = world.PITCH
+        g = simulate.Game([("적", 1700, pitch+70), ("적", 1100, 2*pitch+60)],
+                          at=(1100, 2*pitch+70), life=2.5)
+        for x, y in ((1700, pitch+70), (1100, 2*pitch+60)):
+            g.bot.targets.items.append(dict(x=x, y=y, hx=x, hy=y, kind="적", seen=g.t, n=9,
+                                            dead=None, wait=None, rest=0, lost=0))
+        left = []
+
+        def watch(game):
+            if game.enemies[1]["dead"] is None and game.bot.room and game.bot.room != "3-1":
+                left.append(game.t)
+
+        g.run(4.0, watch=watch)
+        self.assertFalse(left)
+        self.assertIsNotNone(g.enemies[1]["dead"])
+
+    def test_blink_does_not_abandon_a_living_enemy(self):
+        # Phone skill.json learned death levels near 0.99, so a blink in reach looked like a kill.
+        pitch = world.PITCH
+        g = simulate.Game([("적", 1700, pitch+70), ("적", 1100, 2*pitch+60)],
+                          at=(1100, 2*pitch+70), life=4)
+        g.bot.last["3"] = [.99]*9
+        for x, y in ((1700, pitch+70), (1100, 2*pitch+60)):
+            g.bot.targets.items.append(dict(x=x, y=y, hx=x, hy=y, kind="적", seen=g.t, n=9,
+                                            dead=None, wait=None, rest=0, lost=0))
+        g.run(0.8)
+        self.assertEqual(g.bot.room, "3-1")
+        self.assertTrue(g.bot.live)
+        for foe in g.enemies[1]["foes"]:
+            foe["gone"] = g.t+1.0
+        left = []
+
+        def watch(game):
+            if game.enemies[1]["dead"] is None and game.bot.room and game.bot.room != "3-1":
+                left.append(game.t)
+
+        g.run(0.6, watch=watch)
+        self.assertFalse(left)
+        self.assertEqual(g.bot.room, "3-1")
+        self.assertEqual(g.bot.goal, "3-1")
+        self.assertIsNone(g.enemies[1]["dead"])
+
+
+    def test_does_not_give_up_while_a_living_bar_is_still_up(self):
+        # 23:25 phone 6-4: bars stayed at 0.97-1.0, then the bot stood still and left with no kill.
+        g = simulate.Game([("적", -28, -293)], at=(-20, -351), life=8)
+        freeze = {"on": True}
+        step = g.step
+
+        def held(dt):
+            step(dt)
+            if freeze["on"]:
+                for enemy in g.enemies:
+                    if enemy["dead"] is None:
+                        for foe in enemy["foes"]:
+                            foe["hp"] = g.life
+
+        g.step = held
+        g.run(7)
+        self.assertEqual(g.bot.room, "6-4")
+        self.assertIsNone(g.enemies[0]["dead"])
+        freeze["on"] = False
+        g.run(12)
+        self.assertIsNotNone(g.enemies[0]["dead"])
 
 class Packs(unittest.TestCase):
     """One red dot is a whole pack, drawn nearer to the middle of the room than its enemies stand."""
@@ -137,9 +269,59 @@ class Place(unittest.TestCase):
             self.assertTrue(bot.sense((192, (0, -248)), 1))
             self.assertTrue(bot.sense((370, (1, -248)), 1.03))
             self.assertFalse(bot.sense((370, (1, 100)), 1.06))
+            bot.forget()                    # lost for good (the owner walked away): the old spot must not veto
+            self.assertTrue(bot.sense((370, (1, 100)), 1.09))
+
+    def test_the_goal_holds_while_walking_to_it(self):
+        # 12-26 00:16: the goal swapped 1-1/3-2 every second, following whichever room the feet were in.
+        row, l, r = ATLAS.rooms["3-1"]
+        g = simulate.Game([], at=((l+r)/2, row*world.PITCH+70))
+        g.run(.3)
+        g.bot.targets.items.append(dict(x=500, y=60, hx=500, hy=60, kind="적", seen=g.t, n=9,
+                                        dead=None, wait=None, rest=0, lost=0))
+        for name in ATLAS.order:
+            for x in g.bot.pieces(name):
+                g.bot.glance[f"{name}/{x:.0f}"] = round(g.t)
+        g.bot.entered.update(n for n in ATLAS.order if n != "3-2")
+        g.bot.goal = "1-1"
+        self.assertEqual(g.bot.room, "3-1")
+        self.assertEqual(g.bot.next_goal(g.t), "1-1")
+
+    def test_a_chosen_goal_is_not_dropped_for_each_room_on_the_way(self):
+        # 12-26 00:47: walking over, 3-1 and 4-2 swapped every second for eleven seconds.
+        row, l, r = ATLAS.rooms["3-3"]
+        g = simulate.Game([], at=((l+r)/2, row*world.PITCH+70))
+        g.run(.3)
+        for x in g.bot.pieces("3-3"):
+            g.bot.glance[f"3-3/{x:.0f}"] = g.t
+        x, y = 1100, 2*world.PITCH+60       # a marker in 3-1 that was not there when 4-2 was chosen
+        g.bot.targets.items.append(dict(x=x, y=y, hx=x, hy=y, kind="적", seen=g.t, n=9, dead=None,
+                                        wait=None, rest=0, lost=0))
+        g.bot.goal = "4-2"
+        self.assertEqual(g.bot.next_goal(g.t), "4-2")
+
+    def test_a_respawn_far_behind_does_not_cut_the_tour_short(self):
+        # 12-26 00:16: 4-3 was done and the bot went back to 1-1, so 5 to 7 were never reached.
+        row, l, r = ATLAS.rooms["4-3"]
+        g = simulate.Game([], at=((l+r)/2, row*world.PITCH+70))
+        g.run(.3)
+        g.bot.targets.items.append(dict(x=500, y=60, hx=500, hy=60, kind="적", seen=g.t, n=9,
+                                        dead=None, wait=None, rest=0, lost=0))
+        for name in ATLAS.order[:ATLAS.order.index("5-1")]:
+            for x in g.bot.pieces(name):
+                g.bot.glance[f"{name}/{x:.0f}"] = round(g.t)
+        g.bot.goal = "4-3"
+        self.assertEqual(g.bot.next_goal(g.t), "5-1")
 
 
 class Health(unittest.TestCase):
+    def test_retreats_at_a_third_of_health(self):
+        # 12-26: three deaths in three minutes in chapter 7 with the retreat at 20%; the user asked for 35%.
+        g = simulate.Game([], at=(733, 60))
+        g.run(.3)
+        g.bot.health, g.bot.health_at = .3, g.t
+        self.assertTrue(g.bot.hide([{"d": 30}], g.t))
+
     def test_one_bad_reading_is_not_a_reason_to_flee(self):
         g = simulate.Game(even("1-3"), at=(900, 256))
         g.run(1)
@@ -181,6 +363,36 @@ class EmptyMark(unittest.TestCase):
         self.assertTrue(bot.reached(mark, g.t))
 
 
+class BagPhone:
+    """Bag hides the bottom weapon badges, as the live stream did."""
+
+    def __init__(self, kind):
+        self.kind, self.open, self.taps = kind, False, []
+        self.frame = object()
+
+    def tap(self, x, y):
+        self.taps.append((int(x), int(y)))
+        if (x, y) == (1347, 2016):
+            self.open = True
+        elif self.open and y > 2000:
+            self.kind = 3-round((1345-x)/120)
+        elif (x, y) == (1333, 1252):
+            self.open = False
+
+    def wait(self, test, timeout):
+        return test(self.frame)
+
+    def fresh(self, after=0.0, timeout=2.0):
+        return self.frame
+
+    def shown(self):
+        phone = self
+        return patch.multiple(hunt.sight,
+                              bag=lambda h: (1345, 2824) if phone.open else None,
+                              worn=lambda h: None if phone.open else phone.kind,
+                              field=lambda h: not phone.open)
+
+
 class Weapon(unittest.TestCase):
     def setUp(self):
         self.g = simulate.Game(even("4-1"), at=(500, 440))
@@ -211,6 +423,105 @@ class Weapon(unittest.TestCase):
             self.g.run(5)
         self.assertGreater(len(swaps), 2)
 
+    def test_an_enemy_that_takes_no_damage_is_left_alone(self):
+        # 12-26 00:37: 6-4 bamboo with 223M HP against 45K a hit; the bot stood there five minutes.
+        g = simulate.Game([("적", -28, -293)], at=(-20, -351), life=8)
+        step = g.step
+
+        def held(dt):
+            step(dt)
+            for enemy in g.enemies:
+                for foe in enemy["foes"]:
+                    foe["hp"] = g.life
+
+        g.step = held
+        g.run(25)
+        self.assertGreater(g.bot.targets.items[0]["rest"], g.t+60)       # first time: a couple of minutes
+        g.run(175)                                                       # back once, still not a scratch
+        self.assertGreater(g.bot.targets.items[0]["rest"], g.t+600)
+
+    def test_a_bar_we_cannot_scratch_does_not_hold_the_room(self):
+        # 12-26 00:49: the rested 6-4 bamboo pulled the goal back from 7-1 every time its bars came into view.
+        g = simulate.Game([("적", -28, -293)], at=(-20, -351), life=8)
+        g.run(1)
+        t = g.bot.targets.items[0]
+        self.assertTrue(any(f["target"] is t for f in g.bot.foes))
+        t.update(misses=1, rest=g.t+600)
+        for x in g.bot.pieces("6-4"):
+            g.bot.glance[f"6-4/{x:.0f}"] = g.t
+        self.assertNotEqual(g.bot.next_goal(g.t), "6-4")
+
+    def blocked_above_a_bamboo(self):
+        """Something in the way: the character stays put, 41 pixels from an enemy, whatever the stick does."""
+        g = simulate.Game([("적", -28, -293)], at=(-20, -334), life=8)
+        step = g.step
+
+        def held(dt):
+            step(dt)
+            g.x, g.y = -20, -334
+
+        g.step = held
+        return g
+
+    def test_a_blocked_walk_is_given_up(self):
+        # 12-26 01:10: pushing into the 6-4 bamboo, braking mixed empty pushes in and the stuck check never fired.
+        g = self.blocked_above_a_bamboo()
+        g.run(20)
+        self.assertGreater(g.bot.targets.items[0]["rest"], g.t)
+
+    def test_a_rested_bar_out_of_reach_does_not_hold_the_room(self):
+        g = self.blocked_above_a_bamboo()
+        g.run(1)
+        t = g.bot.targets.items[0]
+        self.assertTrue(any(f["target"] is t for f in g.bot.foes))
+        t["rest"] = g.t+180
+        for x in g.bot.pieces("6-4"):
+            g.bot.glance[f"6-4/{x:.0f}"] = g.t
+        self.assertNotEqual(g.bot.next_goal(g.t), "6-4")
+
+    def test_a_mixed_loadout_is_swapped_to_the_room_weapon(self):
+        self.g.kind = -1                    # sight.worn: the three slots hold different kinds
+        self.g.run(4)
+        self.assertEqual(self.g.kind, hunt.WEAK[4])
+
+    def test_a_swap_that_keeps_failing_is_rested(self):
+        # 12-25 01:17: 256 bag openings in ten minutes and no kills.
+        bot = hunt.Hunter(BagPhone(kind=0), simulate.Coach(), say=lambda *a: None)
+        bot.room = bot.goal = "2-1"
+        tries = []
+        with patch.object(hunt.sight, "worn", lambda h: 0), patch.object(bot, "equip", lambda k: bool(tries.append(k))):
+            for tick in range(600):         # one minute
+                bot.arm(None, None, 100+tick/10)
+        self.assertLessEqual(len(tries), 5)
+        self.assertGreaterEqual(len(tries), 3)
+
+    def test_an_unreadable_weapon_is_reported_once(self):
+        said = []
+        bot = hunt.Hunter(BagPhone(kind=0), simulate.Coach(), say=lambda *a: said.append(a))
+        bot.room = bot.goal = "2-1"
+        with patch.object(hunt.sight, "worn", lambda h: None):
+            for t in range(40):
+                bot.arm(None, None, 100+t)
+        self.assertEqual(said, [("무기 못 읽음", "2-1")])
+
+    def test_equip_ok_when_bag_hides_worn(self):
+        # Live stream: bottom badges are unreadable while the bag is open.
+        phone = BagPhone(kind=0)
+        bot = hunt.Hunter(phone, simulate.Coach(), say=lambda *a: None)
+        with phone.shown():
+            self.assertTrue(bot.equip(1))
+        self.assertEqual(phone.kind, 1)
+        self.assertFalse(phone.open)
+        self.assertIn((1333, 1252), phone.taps)
+
+    def test_already_right_weapon_does_not_open_bag(self):
+        phone = BagPhone(kind=1)
+        bot = hunt.Hunter(phone, simulate.Coach(), say=lambda *a: None)
+        bot.room = bot.goal = "2-1"
+        with phone.shown():
+            self.assertFalse(bot.arm(phone.frame, None, 10))
+        self.assertEqual(phone.taps, [])
+
     def test_special_enemy_gets_its_own_weapon_then_back(self):
         g = simulate.Game([("파란갓", 560, 420), *even("4-1")], at=(500, 440), life=1.2)
         used = []
@@ -218,6 +529,35 @@ class Weapon(unittest.TestCase):
             g.run(12, watch=lambda g: used.append(g.kind) if not used or used[-1] != g.kind else None)
         self.assertIn(1, used)
         self.assertEqual(used[-1], hunt.WEAK[4])
+
+    def test_blink_does_not_leave_a_living_boss(self):
+        # A boss bar that blinks is still alive. Do not walk out of the room.
+        pitch = world.PITCH
+        g = simulate.Game([("보스", 1380, ATLAS.rooms["1-5"][0]*pitch+70)],
+                          at=(1380, ATLAS.rooms["1-5"][0]*pitch+80), life=4)
+        with patch.object(hunt.sight, "ranks", lambda h, x, y: (-1, -1, 2)):
+            g.run(0.8)
+            self.assertEqual(g.bot.room, "1-5")
+            self.assertTrue(g.bot.live)
+            for foe in g.enemies[0]["foes"]:
+                foe["gone"] = g.t+1.0
+            left = []
+            g.run(0.6, watch=lambda game: left.append(game.t) if game.enemies[0]["dead"] is None and game.bot.room != "1-5" else None)
+        self.assertFalse(left)
+        self.assertEqual(g.bot.room, "1-5")
+        self.assertIsNone(g.enemies[0]["dead"])
+
+    def test_special_weapon_stays_through_a_short_blink(self):
+        # A missing special bar must not snap back to the zone weapon within 2s.
+        g = simulate.Game([("파란갓", 560, 420)], at=(560, 440), life=6.0)
+        with patch.object(hunt.sight, "ranks", lambda h, x, y: (-2, 2, -2)):
+            g.run(5)
+            self.assertEqual(g.kind, 1)
+            self.assertGreaterEqual(g.t, g.bot.swap_at)
+            for foe in g.enemies[0]["foes"]:
+                foe["gone"] = g.t+2
+            g.run(1.5)
+        self.assertEqual(g.kind, 1)
 
 
 if __name__ == "__main__":

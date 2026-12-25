@@ -38,9 +38,13 @@ def clean(p, gap):
 
 
 def chapter(rgb):
-    d = {n: (np.abs(rgb-np.array(v))*(.4, 1, 1)).max() for n, v in COLOR.items()}
-    best = min(d, key=d.get)
-    return best if d[best] <= 9 else None
+    def fit(q, slack):
+        d = {n: (np.abs(q-np.array(v))*(.4, 1, 1)).max() for n, v in COLOR.items()}
+        best = min(d, key=d.get)
+        return best if d[best] <= slack else None
+    # A cleared room is painted about half as bright as its chapter colour. Doubling it doubles the video noise
+    # too: the stream read 10 off where a screenshot read 8, and a locked grey area reads 14.
+    return fit(rgb, 9) or fit(np.asarray(rgb)*2, 11)
 
 
 def view(h):

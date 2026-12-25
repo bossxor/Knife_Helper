@@ -92,7 +92,7 @@ def bag(h):
 
 
 def worn(h):
-    """Weapon kind 0-2 read from the badges on the bottom row, None when they are unclear."""
+    """Weapon kind 0-2 from the three badges on the bottom row, -1 when they differ, None when unclear."""
     slots = []
     for x in (21, 118, 215):
         q = h[1453:1473, x+1:x+22].max(2)
@@ -110,7 +110,8 @@ def worn(h):
         if top[-1] < .65 or top[-1]-top[-2] < .15:
             return None
         slots.append(int(np.argmax(fits)))
-    return slots[0] if len(set(slots)) == 1 else None
+    # A card's colour is its grade, not "in hand". A type button in the bag fills all three slots.
+    return slots[0] if len(set(slots)) == 1 else -1
 
 
 def _edges(fill, dark, tall, need):

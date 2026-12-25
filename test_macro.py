@@ -1,5 +1,6 @@
 """macro.py without a phone: shop, event windows, safety. Replays local captures when they are present."""
 import glob
+import importlib.util
 import io
 import json
 import subprocess
@@ -65,6 +66,13 @@ class Safety(unittest.TestCase):
               patch.object(m, "tap_px") as tap, patch.object(m.time, "sleep")):
             self.assertFalse(m.check_event(i))
             self.assertEqual([c.args for c in tap.call_args_list], [(111, 1820), (1326, 426)])
+
+    def test_a_cleared_room_reads_on_the_video_stream_too(self):
+        # 12-26 00:20: the only clue besides a door was a cleared room; the stream's colour fell just outside,
+        # so the bot never found its position again. A locked grey area must stay unread.
+        import world
+        self.assertEqual(world.chapter(np.array([53.0, 26.0, 12.0])), 2)
+        self.assertIsNone(world.chapter(np.array([41.0, 39.0, 39.0])))
 
     def test_launcher_does_not_skip_the_shop(self):
         self.assertNotIn("--skip-shop", (m.ROOT/"run_forever.py").read_text(encoding="utf8"))
@@ -143,32 +151,71 @@ class EventEnd(unittest.TestCase):
             small = m.half(demo(self, k))
             self.assertFalse(sight.event_timeout(small) or sight.event_over(small) or sight.event_chest(small), k)
 
+    def test_dark_cleared_room_still_locates(self):
+        # Live map after a room is cleared: fill is about half the chapter colour, so locate failed.
+        import world
+        h = m.half(frame(self, "dark_map"))
+        seen = world.view(h)
+        self.assertTrue(seen and seen[1], seen[1] if seen else None)
+        self.assertIsNotNone(world.Atlas().locate(seen))
+
+    def test_a_field_screen_is_not_an_unknown_stop(self):
+        # 23:40 phone: hunt ticks failed, then the bot quit with 미확인 화면 even though the field was up.
+        self.assertTrue(m.still_field(m.half(frame(self, "field_now"))))
+        self.assertTrue(m.still_field(m.half(frame(self, "now"))))
+        self.assertFalse(m.still_field(np.zeros((1560, 720, 3), np.uint8)))
+
 
 class CursorGuard(unittest.TestCase):
     """The Cursor hook asks before anything that reaches the phone or can lose work."""
-    def asks(self, command):
-        run = subprocess.run([sys.executable, ".cursor/hooks/guard.py", "shell"], cwd=m.ROOT, check=True,
-                             input=json.dumps({"command": command}).encode(), capture_output=True)
-        return json.loads(run.stdout)["permission"] == "ask"
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("guard", m.ROOT/".cursor/hooks/guard.py")
+        cls.guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.guard)
 
-    def test_asks_before_the_phone_history_or_installs(self):
+    def hook(self, event, data):
+        """Run it the way Cursor does and return its decision."""
+        run = subprocess.run([sys.executable, ".cursor/hooks/guard.py", event], cwd=m.ROOT, check=True,
+                             input=json.dumps(data).encode(), capture_output=True)
+        return json.loads(run.stdout)["permission"]
+
+    def test_phone_needs_approval_until_the_user_switches_it_on(self):
         for c in ("adb devices", r'& "C:\sdk\platform-tools\adb.exe" shell input tap 1 1',
                   'cmd /c "adb exec-out screencap -p > a.png"', "python -u macro.py --minutes 10 --trace",
-                  "python run_forever.py", r".\train.cmd", "git commit -m x", "git checkout -- .",
-                  '''python -c "import macro; macro.sh('exec-out', 'screencap', '-p')"''',
-                  "rm shots/skill.json", "pip install opencv-python"):
-            self.assertTrue(self.asks(c), c)
+                  "python run_forever.py", r".\train.cmd",
+                  '''python -c "import macro; macro.sh('exec-out', 'screencap', '-p')"'''):
+            self.assertTrue(self.guard.why(c), c)
+            self.assertIsNone(self.guard.why(c, phone_ok=True), c)
+
+    def test_history_installs_and_the_switch_itself_always_ask(self):
+        for c in ("git commit -m x", "git checkout -- .", "rm shots/skill.json", "pip install opencv-python",
+                  r"New-Item shots\phone_ok"):
+            self.assertTrue(self.guard.why(c, phone_ok=True), c)
 
     def test_lets_everyday_commands_run(self):
         for c in ("python macro.py --check", "python macro.py --stats", "python -m unittest test_hunt",
-                  "git status", "git diff hunt.py", "grep -n adb macro.py", "Get-Content TODO.md"):
-            self.assertFalse(self.asks(c), c)
+                  "git status", "git diff hunt.py", "grep -n adb macro.py", "Get-Content TODO.md",
+                  r"New-Item shots\reload.flag", r".\stop.cmd"):
+            self.assertIsNone(self.guard.why(c), c)
+
+    def test_answers_cursor_and_keeps_the_switch_from_the_agent(self):
+        self.assertEqual(self.hook("shell", {"command": "git commit -m x"}), "ask")
+        switch = str(m.ROOT/"shots"/"phone_ok")
+        self.assertEqual(self.hook("write", {"tool_name": "Write", "tool_input": {"path": switch}}), "deny")
+        note = {"path": str(m.ROOT/"AGENTS.md"), "contents": "shots/phone_ok 는 사용자가 만든다"}
+        self.assertEqual(self.hook("write", {"tool_name": "Write", "tool_input": note}), "allow")
 
 
 class WeaponSight(unittest.TestCase):
     def test_worn_reads_the_bottom_badges(self):
         self.assertEqual(sight.worn(m.half(frame(self, "field_now"))), 0)
         self.assertEqual(sight.worn(m.half(frame(self, "after_run1"))), 0)
+
+    def test_worn_tells_a_mixed_loadout_from_an_unreadable_one(self):
+        # 11:58 phone: arrow, crescent, arrow. A card's colour is its grade, so no slot speaks for the others:
+        # -1 makes the hunter put the room's weapon on, which fills all three.
+        self.assertEqual(sight.worn(m.half(frame(self, "mixed_worn"))), -1)
 
     def test_arrow_badges_of_every_colour_read_as_arrows(self):
         # The game puts the three best arrows on, so a gold one can sit in a slot: each colour has to read.

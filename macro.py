@@ -125,7 +125,8 @@ def shop_open(i):
 
 
 def stats(i):
-    return shop_open(i) and near(i[2960,101], (101,74,64)) and label(i,235,2970,175,74,masks.STATS)
+    tab = i[2960,101]           # selected: brown, or redder since 12-27; the other tabs are (64,59,57) and (85,58,56)
+    return shop_open(i) and (near(tab, (101,74,64)) or near(tab, (118,72,62))) and label(i,235,2970,175,74,masks.STATS)
 
 
 def result(i):
@@ -157,20 +158,37 @@ def free_spots(i):
     return free_buttons(i) if stats(i) else []
 
 
+def keep(i):
+    """The screen at which a claim gave up: three in a row on 12-27 left nothing to look at."""
+    if STATE.exists():
+        Image.fromarray(i).save(STATE/"shop_fail.png")
+
+
+def shop_grab():
+    """A capture for the shop. An event's "보상 획득" window can cover it: touch that away first."""
+    i = grab()
+    if sight.reward(half(i)):
+        tap_px(720,220)         # it closes on any touch; the shop's title, so nothing is bought if it went by itself
+        time.sleep(.8)
+        i = grab()
+    return i
+
+
 def claim_tab(name, x):
     """Take the free item of another shop tab: scroll to its end, tap only a confirmed free button."""
     tap_px(x,2968)
     time.sleep(.8)
     before = None
     for _ in range(12):
-        i = grab()
+        i = shop_grab()
         if not shop_open(i):
             return
         spots = free_buttons(i)
-        if spots and free_buttons(grab()) == spots:
+        if spots and free_buttons(shop_grab()) == spots:
             tap_px(*spots[0])
             time.sleep(1)
-            taken = shop_open(grab()) and spots[0] not in free_buttons(grab())
+            i = shop_grab()
+            taken = shop_open(i) and spots[0] not in free_buttons(grab())
             say(name,"무료 처리" if taken else "무료 처리 결과 불명")
             if not taken:
                 return
@@ -184,31 +202,32 @@ def claim_tab(name, x):
 
 
 def claim_free():
-    i = grab()
+    i = shop_grab()
     if not shop_open(i):
         if not field(i):
             return False
         tap_px(1345,1790)
         time.sleep(.8)
-        i = grab()
+        i = shop_grab()
     if shop_open(i) and not stats(i):
         tap_px(230,2970)
         time.sleep(.6)
-        i = grab()
+        i = shop_grab()
     count = 0
     if stats(i):
         # A reopened shop can remember the previous scroll position.
         swipe_px(695,880,695,2550,420)
         time.sleep(1.1)
-        i = grab()
+        i = shop_grab()
     for _ in range(40):
         if not stats(i):
             say("능력치 화면 미확인, 수령 중단")
+            keep(i)
             return False
         spots = free_spots(i)
         if spots:
             time.sleep(.25)
-            again = grab()
+            again = shop_grab()
             confirmed = free_spots(again)
             if not confirmed:
                 return False
@@ -217,16 +236,17 @@ def claim_free():
                 continue
             tap_px(*confirmed[0])
             time.sleep(1)
-            i = grab()
+            i = shop_grab()
             if not stats(i) or any(abs(y-spots[0][1])<28 for _,y in free_spots(i)):
                 say("무료 처리 결과 불명, 중단")
+                keep(i)
                 return False
             count += 1
             continue
         before = i[540:2840:10,30:1400:10]
         swipe_px(695,2390,695,1320,950)
         time.sleep(1.65)
-        i = grab()
+        i = shop_grab()
         if stats(i) and np.mean(before != i[540:2840:10,30:1400:10]) < .01:
             say("능력치 무료 처리",count)
             claim_tab("혼묵",878)
@@ -293,6 +313,14 @@ def check_event(i):
 def half(i):
     """A full capture at the size of the live picture, for the shared detectors."""
     return np.array(Image.fromarray(i).resize((720, 1560), Image.BILINEAR))
+
+
+def close_reward(h, phone):
+    """Touch the "보상 획득" window away as soon as the live picture shows it."""
+    if not sight.reward(h):
+        return False
+    phone.tap(720, 2810)
+    return True
 
 
 def windows(i):
@@ -373,7 +401,7 @@ def main():
         coach.data["shop_at"] = 0      # started by hand: look now; the launcher restarts often and keeps the schedule
     started = saved = told = playing = time.time()
     last = kills = ticks = alert = 0
-    yielded = relocated = False
+    yielded = relocated = lost = False
     while not args.minutes or time.time()-started < args.minutes*60:
         check_stop()
         if managed and (STATE/"reload.flag").exists():
@@ -392,6 +420,12 @@ def main():
         if yielded:
             say("다시 사냥")
             yielded = False
+        if h is not None and now-playing < .8 and close_reward(h, phone):     # still there later: the slow way below
+            say("닫음 보상 창")
+            bot.rewarded()
+            time.sleep(.3)
+            last = time.monotonic()
+            continue
         if h is not None and (sight.field(h) or sight.own(h) and now-bot.seen_at < 2) and bot.tick(h, now):
             playing, relocated = now, False
             calm = not bot.foes and bot.health > .5
@@ -417,9 +451,16 @@ def main():
             if not focused():
                 say("게임 전경 아님, 중지")
                 return
-            closed = windows(grab())
+            screen = grab()
+            closed = windows(screen)
+            if not closed and now-playing > 3 and not lost:
+                lost = True          # twice 11 s went by like this without a word: keep the first such screen of a run
+                say("위치 못 읽음, 화면 저장", bot.room)
+                Image.fromarray(screen).save(STATE/"unplaced.png")
             if closed:
                 say("닫음", closed)
+                if closed == "보상 창":
+                    bot.rewarded()
             elif now-playing > 15:
                 if not relocated and still_field(half(grab())):
                     say("위치 다시 잡음")      # walked elsewhere by the owner or a death: look afresh, once

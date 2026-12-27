@@ -118,7 +118,7 @@ class Atlas:
         self.rooms = {n: (row, -1e4 if l is None else l, 1e4 if r is None else r)
                       for n, (row, l, r) in data["rooms"].items()}
         self.doors = [tuple(d[:3]) for d in data["doors"]]
-        self.walls = data["walls"]          # nothing west of these is reachable
+        self.walls = data["walls"]          # nothing west of these is reachable (6-4: the user hunts that end)
         self.order = sorted(self.rooms)
         self.links = defaultdict(list)      # room -> (door, where to stand, where it leads, next room)
         for door in self.doors:
@@ -228,8 +228,9 @@ class Targets:
             x, y = sx+dx, sy-top+PITCH*dr
             for t in free:
                 same = kind == t["kind"] or kind == "적?" or {kind, t["kind"]} <= {"무기", "중간보스", "보스", "느낌표"}
-                d = min(math.dist((x, y), (t["x"], t["y"])) if t["dead"] is None else 99,
-                        math.dist((x, y), (t["hx"], t["hy"])))
+                d = 0 if kind == t["kind"] == "흑귀" else min(     # there is only one, and it wanders
+                    math.dist((x, y), (t["x"], t["y"])) if t["dead"] is None else 99,
+                    math.dist((x, y), (t["hx"], t["hy"])))
                 if same and d < 22:
                     pairs.append((d+(6 if t["dead"] else 0), j, id(t), t, x, y))
         used, known = set(), set()
@@ -252,7 +253,7 @@ class Targets:
         for t in self.items:
             if t["dead"] is None and t["seen"] != now and self.shown(t["x"], t["y"], top, dr, dx):
                 t["lost"] += 1
-                if t["lost"] >= 4:
+                if t["lost"] >= (40 if t["kind"] == "흑귀" else 4):     # its own blows hide the icon
                     t["dead"], t["lost"] = t["seen"], 0
                     gone.append(t)
         # A flicker that never became a steady marker is noise.

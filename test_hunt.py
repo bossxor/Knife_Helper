@@ -1,4 +1,5 @@
 """The hunter in a pretend game, and its pure bookkeeping."""
+import math
 import unittest
 from unittest.mock import patch
 
@@ -163,7 +164,7 @@ class Moving(unittest.TestCase):
 
     def test_does_not_give_up_while_a_living_bar_is_still_up(self):
         # 23:25 phone 6-4: bars stayed at 0.97-1.0, then the bot stood still and left with no kill.
-        g = simulate.Game([("적", -28, -293)], at=(-20, -351), life=8)
+        g = left_end_of_6_4([("적", -28, -293)], at=(-20, -351), life=8)
         freeze = {"on": True}
         step = g.step
 
@@ -314,6 +315,91 @@ class Place(unittest.TestCase):
         self.assertEqual(g.bot.next_goal(g.t), "5-1")
 
 
+class BlackBoss(unittest.TestCase):
+    def test_goes_to_the_black_boss_and_stays(self):
+        # 12-27: the event boss right of 1-3 heals when left, so stand by it until it dies, then hunt the rest.
+        g = simulate.Game([("흑귀", 1380, 256), *even("1-3")], at=(900, 256), life=1000)
+        g.run(12)
+        self.assertEqual(g.bot.room, "1-5")
+        self.assertLess(math.dist((g.x, g.y), (1380, 256)), 60)
+
+    def test_leans_on_its_body_without_stepping_aside(self):
+        # 12-27 17:24: it is a stone tower nobody can stand on. Pushing against it counted as stuck, 22 times in 5
+        # minutes, and every step aside took the swords out of its reach.
+        g = simulate.Game([("흑귀", 1380, 256)], at=(1250, 256), life=1000)
+        walkable = g.open
+        g.open = lambda x, y: walkable(x, y) and math.dist((x, y), (1380, 256)) > 32
+        far = []
+        g.run(20, watch=lambda game: far.append(math.dist((game.x, game.y), (1380, 256))))
+        self.assertLess(max(far[100:]), 45)
+        self.assertNotIn("막힘", g.bot.coach.stats)
+
+    def test_three_minutes_without_a_kill_and_the_others_come_first(self):
+        # 12-27, the user: it heals fully whenever the green bar under its health fills up. Not dead in 3 minutes: go on.
+        g = simulate.Game([("흑귀", 1380, 256), *even("1-3")], at=(1300, 256), life=1000)
+        walkable = g.open
+        g.open = lambda x, y: walkable(x, y) and math.dist((x, y), (1380, 256)) > 32
+        with patch.object(hunt.sight, "ranks", lambda h, x, y: (2, -1, -1)):
+            g.run(150)
+            self.assertEqual(g.bot.room, "1-5")
+            g.bot.rewarded()                    # one life of it is done: the next one gets its own three minutes
+            g.run(150)
+            self.assertEqual(g.bot.room, "1-5")
+            g.run(60)
+            self.assertEqual(g.bot.room, "1-3")
+            g.visits.clear()
+            g.run(60)
+        self.assertNotIn("1-5", g.visits)
+
+    def test_dying_to_it_leaves_it_for_later(self):
+        # 12-27 02:13: a stronger life of the boss killed us twice in 30 s.
+        g = simulate.Game([("흑귀", 1380, 256)], at=(1300, 256), life=1000)
+        g.run(2)
+        self.assertTrue(g.bot.boss(g.t))
+        g.bot.died(g.t)
+        self.assertIsNone(g.bot.boss(g.t))
+
+    def test_a_death_noticed_late_leaves_it_too(self):
+        # 12-27 02:27: the user played while we died; the icon was 15 s old, so it got no rest and killed us again 17 s on.
+        g = simulate.Game([("흑귀", 1380, 256)], at=(1300, 256), life=1000)
+        g.run(2)
+        g.bot.foes = []                         # nothing on screen while we did not look
+        g.bot.died(g.t+15)
+        boss = next(t for t in g.bot.targets.items if t["kind"] == "흑귀")
+        self.assertGreater(boss["rest"], g.t+500)
+
+    def test_its_room_is_left_alone_while_it_rests(self):
+        # 12-27 02:45:49: 7 minutes after it killed us we went into 1-5 for the others and it took us down to 6%.
+        g = simulate.Game([("흑귀", 1380, 256), *even("1-5", 2)], at=(1300, 256), life=1000)
+        g.run(2)
+        g.bot.foes = []
+        g.bot.died(g.t)
+        g.bot.entered.discard("1-5")            # as after a restart
+        g.bot.goal, g.x, g.y, g.past = "1-5", 900, 256, []
+        g.step(.05)
+        g.visits.clear()
+        with patch.object(hunt.sight, "ranks", lambda h, x, y: (-1, -1, 2)):
+            g.run(15)
+        self.assertNotIn("1-5", g.visits)
+        self.assertNotEqual(g.bot.goal, "1-5")
+
+
+def left_end_of_6_4(*args, **kwargs):
+    """A game at the bamboo the bot struggled with; it leaves that spot to the user now, so put it back on the map."""
+    g = simulate.Game(*args, **kwargs)
+    g.atlas.walls.pop("6-4")        # the simulated floor
+    g.bot.atlas.walls.pop("6-4")    # and what the bot knows
+    return g
+
+
+class LeftToTheUser(unittest.TestCase):
+    def test_the_left_end_of_6_4_is_left_alone(self):
+        # 12-27: the user hunts the column at the left end of 6-4 themself; the bot kept getting stuck there.
+        g = simulate.Game([("적", -27, -300)], at=(150, -300), life=1000)
+        g.run(2)
+        self.assertGreater(g.x, 60)
+
+
 class Health(unittest.TestCase):
     def test_retreats_at_a_third_of_health(self):
         # 12-26: three deaths in three minutes in chapter 7 with the retreat at 20%; the user asked for 35%.
@@ -328,6 +414,31 @@ class Health(unittest.TestCase):
         spot, top, marks, bars = g.picture()
         g.bot.note(spot, top, marks, (293, 657, .05), bars, g.t+.03)
         self.assertGreater(g.bot.health, .9)
+
+    def test_no_bag_while_running_away(self):
+        # 12-26 7-3: hurt next to a 느낌표, we ran, and 2 s later opened the bag to swap back: the stick is let go
+        # for a second with the boss right there. Three of the last retreats did that.
+        g = simulate.Game([("파란갓", 2900, 440)], at=(2900, 460), life=6.0)
+        note, swap, health, mid_flight = g.bot.note, g.swap, [1.0], []
+        g.bot.note = lambda spot, top, marks, own, bars, now: note(spot, top, marks, (*own[:2], health[0]), bars, now)
+        g.swap = lambda kind: mid_flight.append(g.bot.flee_until > g.t) or swap(kind)
+        with patch.object(hunt.sight, "ranks", lambda h, x, y: (-2, 2, -2)):
+            g.run(5)
+            self.assertEqual(g.kind, 1)
+            health[0] = .2
+            g.run(6)                                        # out of its bar's sight: the held weapon expires
+        self.assertGreater(g.bot.flee_until, g.t)
+        self.assertEqual(mid_flight, [False])               # the swap to the special one, none while running
+
+    def test_recovered_health_allows_the_next_retreat(self):
+        g = simulate.Game([], at=(733, 60))
+        g.run(.3)
+        g.bot.health, g.bot.health_at = .3, g.t
+        self.assertTrue(g.bot.hide([{"d": 30}], g.t))
+        g.bot.health, g.bot.health_at = .8, g.t+2           # healed: back to the fight
+        self.assertFalse(g.bot.hide([{"d": 30}], g.t+2))
+        g.bot.health, g.bot.health_at = .3, g.t+5           # hurt again inside the 40 s
+        self.assertTrue(g.bot.hide([{"d": 30}], g.t+5))
 
     def test_lasting_low_health_is(self):
         g = simulate.Game(even("1-3"), at=(900, 256))
@@ -361,6 +472,18 @@ class EmptyMark(unittest.TestCase):
         bot.here = (mark[0], mark[1])
         bot.chase, bot.near_at = (mark.key, g.t-1), g.t-.2
         self.assertTrue(bot.reached(mark, g.t))
+
+
+class OneHit(unittest.TestCase):
+    def test_walks_on_soon_after_a_kill_at_full_health(self):
+        # 12-27 phone: packs die in one hit at 0.99, and each of 65 kills cost 1.46 s of standing: 92 s of 295.
+        g = simulate.Game([("적", 1000, 2*world.PITCH+60), ("적", 1300, 2*world.PITCH+60)],
+                          at=(900, 2*world.PITCH+64), life=.1)
+        g.kind = hunt.WEAK[3]
+        g.bot.last["3"] = [.99]*9
+        moved = []
+        g.run(8, watch=lambda game: moved.append(game.t) if game.kills and game.x > 1040 else None)
+        self.assertLess(moved[0]-g.enemies[0]["dead"], 1.5)
 
 
 class BagPhone:
@@ -425,7 +548,7 @@ class Weapon(unittest.TestCase):
 
     def test_an_enemy_that_takes_no_damage_is_left_alone(self):
         # 12-26 00:37: 6-4 bamboo with 223M HP against 45K a hit; the bot stood there five minutes.
-        g = simulate.Game([("적", -28, -293)], at=(-20, -351), life=8)
+        g = left_end_of_6_4([("적", -28, -293)], at=(-20, -351), life=8)
         step = g.step
 
         def held(dt):
@@ -442,7 +565,7 @@ class Weapon(unittest.TestCase):
 
     def test_a_bar_we_cannot_scratch_does_not_hold_the_room(self):
         # 12-26 00:49: the rested 6-4 bamboo pulled the goal back from 7-1 every time its bars came into view.
-        g = simulate.Game([("적", -28, -293)], at=(-20, -351), life=8)
+        g = left_end_of_6_4([("적", -28, -293)], at=(-20, -351), life=8)
         g.run(1)
         t = g.bot.targets.items[0]
         self.assertTrue(any(f["target"] is t for f in g.bot.foes))
@@ -453,7 +576,7 @@ class Weapon(unittest.TestCase):
 
     def blocked_above_a_bamboo(self):
         """Something in the way: the character stays put, 41 pixels from an enemy, whatever the stick does."""
-        g = simulate.Game([("적", -28, -293)], at=(-20, -334), life=8)
+        g = left_end_of_6_4([("적", -28, -293)], at=(-20, -334), life=8)
         step = g.step
 
         def held(dt):

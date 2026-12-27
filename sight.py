@@ -342,4 +342,9 @@ def icons(m):
     for x, y, w, h in _peaks((abs(R-253) < 16) & (abs(G-192) < 17) & (abs(B-76) < 30), 45, 8):
         if 5 <= w <= 15 and 13 <= h <= 26:
             put("느낌표", x, y+8)
+    # The event's black boss in 1-5: a dark demon face with red eyes. A cooling icon's green ring rules it out.
+    red, ring = (R > 110) & (R-G > 60) & (R-B > 45), (G > 160) & (G-R > 80)
+    for a, b, c, d, n, *_ in _blobs(top < 66):
+        if 26 <= c-a <= 40 and 22 <= d-b <= 34 and n >= 250 and red[b:d, a:c].sum() >= 15 and not ring[b:d, a:c].any():
+            put("흑귀", (a+c)/2, (b+d)/2)
     return out

@@ -78,11 +78,26 @@ class Safety(unittest.TestCase):
         self.assertNotIn("--skip-shop", (m.ROOT/"run_forever.py").read_text(encoding="utf8"))
 
 
+class BlackBoss(unittest.TestCase):
+    def test_its_icon_is_read(self):
+        import world
+        seen = world.view(frame(self, "boss_1227"))
+        self.assertEqual([k for k, _, _ in sight.icons(seen[3])].count("흑귀"), 1)
+
+
 class Shop(unittest.TestCase):
     def test_free_spots(self):
         for name, count in (("stat2", 3), ("stat_more", 2), ("stat_more2", 4),
                             ("claimed", 0), ("stat_now", 0), ("shop", 0), ("shop2", 0), ("shop3", 0)):
             self.assertEqual(len(m.free_spots(frame(self, name))), count, name)
+
+    def test_the_ability_tab_in_its_redder_colour(self):
+        # 12-27: the selected tab was drawn (118,72,62) instead of (101,74,64), and every claim that day gave up.
+        page = frame(self, "shop_red")
+        self.assertTrue(m.stats(page))
+        self.assertEqual(m.free_spots(page), [])        # nothing but ₩ buttons on it
+        for name in ("shop2", "shop3", "box_paid", "hon_free"):
+            self.assertFalse(m.stats(frame(self, name)), name)
 
     def test_changed_label_aborts(self):
         frames = [frame(self, n) for n in ("walk", "stat2", "stat2", "claimed")]
@@ -109,6 +124,25 @@ class Shop(unittest.TestCase):
         tab.assert_called_once_with("혼묵", 878)
         self.assertEqual([c.args for c in tap.call_args_list], expected+[(1360, 220)])
         self.assertEqual(len(expected), 8)
+
+    def test_a_reward_window_over_the_shop_is_closed_first(self):
+        # 12-27: an event's "보상 획득" popped over the shop, and the claim gave up for 10 minutes.
+        frames = [frame(self, n) for n in ("walk", "reward", "stat_now", "stat_now", "stat_now")]
+        with patch.object(m, "grab", side_effect=frames), patch.object(m, "tap_px") as tap, \
+                patch.object(m, "swipe_px"), patch.object(m.time, "sleep"), patch.object(m, "claim_tab"):
+            self.assertTrue(m.claim_free())
+        # The popup closes on any touch: the shop's title, so that nothing is bought if it went by itself.
+        self.assertEqual([c.args for c in tap.call_args_list], [(1345, 1790), (720, 220), (1360, 220)])
+
+    def test_a_reward_window_in_the_field_is_closed_from_the_live_picture(self):
+        # 12-27: beside the black boss it popped up every 6 s, and each took 2.2 s to notice, capture and close.
+        taps = []
+        phone = type("P", (), {"tap": lambda self, x, y: taps.append((x, y))})()
+        self.assertTrue(m.close_reward(m.half(frame(self, "reward")), phone))
+        self.assertEqual(taps, [(720, 2810)])
+        for name in ("walk", "store1", "start1", "stat2"):
+            self.assertFalse(m.close_reward(m.half(frame(self, name)), phone), name)
+        self.assertEqual(len(taps), 1)
 
     def test_alert_badge_on_the_roof(self):
         self.assertTrue(sight.shop_alert(m.half(frame(self, "boot"))))

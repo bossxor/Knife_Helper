@@ -489,8 +489,14 @@ class Hunter:
                 boss["rest"], self.boss_at = now+600, None
                 self.say("검은 보스 3분 안에 못 잡음, 나중에", self.room)
             elif not (self.hide(foes, now) or self.arm(h, None, now)):
-                if math.dist(self.here, (boss["x"], boss["y"])) < 45:       # against its solid body: lean on it, not stuck
-                    self.steer(boss["x"], boss["y"], now)
+                # Its body is solid and only its sides are in reach of the swords: get level with it, then lean on it.
+                x, y = boss["x"], boss["y"]-8
+                side = 1 if self.here[0] > x else -1
+                if math.dist(self.here, (x, y)) < 50:
+                    if abs(self.here[1]-y) > 14:
+                        self.steer(x+36*side, y, now, 0)
+                    else:
+                        self.push(-side, 0, now)        # not steer: it would count the pushes the body stops as steps made
                 else:
                     self.walk((boss["x"], boss["y"]), now, None)
             return

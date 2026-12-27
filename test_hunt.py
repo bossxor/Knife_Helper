@@ -334,6 +334,17 @@ class BlackBoss(unittest.TestCase):
         self.assertLess(max(far[100:]), 45)
         self.assertNotIn("막힘", g.bot.coach.stats)
 
+    def test_fights_it_from_its_side_not_from_below(self):
+        # 12-27 17:56: pushed at its middle from (1359, 285), in front of its base, the swords hit nothing for minutes.
+        # Every spot that did damage was beside it.
+        for x in (1359, 1401):
+            g = simulate.Game([("흑귀", 1380, 261)], at=(x, 290), life=1000)
+            walkable = g.open
+            g.open = lambda x, y: walkable(x, y) and math.dist((x, y), (1380, 261)) > 30
+            g.run(6)
+            self.assertLess(abs(g.y-250), 14)
+            self.assertLess(abs(g.x-1380), 45)
+
     def test_three_minutes_without_a_kill_and_the_others_come_first(self):
         # 12-27, the user: it heals fully whenever the green bar under its health fills up. Not dead in 3 minutes: go on.
         g = simulate.Game([("흑귀", 1380, 256), *even("1-3")], at=(1300, 256), life=1000)

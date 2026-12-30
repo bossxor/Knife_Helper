@@ -192,6 +192,51 @@ class ChapterEight(unittest.TestCase):
         self.assertEqual([n for n in ATLAS.order if n not in routes], [])
 
 
+class TooStrong(unittest.TestCase):
+    """12-31 00:50: the 느낌표 of 7-1 is a wolf with 3.3M health. It took all of ours in five seconds, twice in a row."""
+
+    def fight(self, kind, health):
+        """Beside one enemy that does not die, with our own health as a function of the seconds passed."""
+        g = simulate.Game([(kind, 2500, world.PITCH+70)], at=(2400, world.PITCH+70), life=1000)
+        note, start = g.bot.note, g.t
+        g.bot.note = lambda spot, top, marks, own, bars, now: note(spot, top, marks, (*own[:2], health(now-start)), bars, now)
+        return g
+
+    def beast(self, g):
+        return next(t for t in g.bot.targets.items if abs(t["x"]-2500) < 20)
+
+    def test_a_death_is_blamed_on_the_beast_even_if_its_bar_is_gone(self):
+        g = self.fight("느낌표", lambda s: 1)
+        g.run(2)
+        g.bot.foes = g.bot.live = []            # the picture darkens while we die
+        g.bot.died(g.t+1.5)
+        self.assertGreater(self.beast(g)["rest"], g.t+600)
+
+    def test_leaves_a_beast_that_drains_us_fast_before_it_is_too_late(self):
+        g = self.fight("느낌표", lambda s: max(.45, 1-max(0, s-2)*.2))
+        g.run(5)
+        self.assertGreater(g.bot.flee_until, g.t)
+        self.assertGreater(self.beast(g)["rest"], g.t+600)
+
+    def test_an_ordinary_enemy_is_still_fought_at_half_health(self):
+        g = self.fight("적", lambda s: max(.45, 1-max(0, s-2)*.2))
+        g.run(5)
+        self.assertLess(g.bot.flee_until, g.t)
+
+    def test_a_beaten_beast_and_its_neighbours_are_left_alone(self):
+        g = self.fight("느낌표", lambda s: 1)
+        g.run(2)
+        bot, t = g.bot, self.beast(g)
+        bot.give_up(t, g.t)
+        self.assertTrue(all(bot.beyond(f, g.t) for f in bot.foes if f["target"] is t))
+        near, far = [dict(x=x, y=t["y"], hx=x, hy=t["y"], kind="적", seen=g.t, n=9, dead=None, wait=None, rest=0, lost=0)
+                     for x in (t["x"]+40, t["x"]+200)]
+        bot.targets.items += [near, far]
+        why = [s.why for s in bot.stops_in("7-1", g.t)]
+        self.assertFalse(any(w is near for w in why))
+        self.assertTrue(any(w is far for w in why))
+
+
 class OnTheWay(unittest.TestCase):
     def test_a_fight_on_the_way_does_not_forget_the_far_chapter(self):
         # 12-31 00:38: 6 was done and the bot left for 7-1, met an enemy in 1-2 and started over from 1-1: 7 and 8 stayed full.
@@ -672,6 +717,22 @@ class BlackBoss(unittest.TestCase):
         g.bot.health, g.bot.here, g.bot.goal = .98, (705, 25), None
         g.bot.act(None, g.t)
         self.assertNotEqual(g.bot.goal, None)
+
+    def test_after_a_death_it_never_leaves_the_well_before_health_is_full(self):
+        # 12-31, the user: after dying, always fill up at the well before leaving, however long it takes.
+        g = simulate.Game(even("1-1"), at=(736, 18))
+        note, health = g.bot.note, [.5]
+        g.bot.note = lambda spot, top, marks, own, bars, now: note(spot, top, marks, (*own[:2], health[0]), bars, now)
+        g.run(.4)
+        g.bot.died(g.t)
+        g.run(40)
+        self.assertLess(math.dist((g.x, g.y), (736, 25)), 12)
+        g.x, g.y = 860, 60                  # moved off it, by hand or by a hit: go back
+        g.run(6)
+        self.assertLess(math.dist((g.x, g.y), (736, 25)), 45)
+        health[0] = 1.0
+        g.run(4)
+        self.assertGreater(math.dist((g.x, g.y), (736, 25)), 40)
 
     def test_beside_the_well_it_walks_into_it(self):
         g = simulate.Game([], at=(705, 25))

@@ -76,6 +76,7 @@ class Hunter:
                 t["wait"] = None
         self.bound = None                       # the room the tour was heading for when something on the way held us
         self.map_at = 0                         # when to open the expanded map next
+        self.menace = None, 0                   # the special enemy we last stood beside, and when
         self.fell = []                          # (when, room) of our deaths in this run
         self.glance = coach.data.setdefault("glance", {})      # "room/piece" -> when it was last on the minimap
         self.closed = coach.data.setdefault("closed", {})      # door -> do not try again before
@@ -89,8 +90,10 @@ class Hunter:
         self.bare = {}                          # id of a marker on screen -> since when it shows no health bar
         self.health, self.health_at, self.seen_at = 1.0, 0, 0
         self.well_mid, self.well_wait = False, 0
+        self.refill = self.full_at = 0          # since when a death keeps us at the well; when health was last short
         self.well_best = self.well_at = 0       # best health since we came to the well, and when it last rose
         self.levels = deque(maxlen=15)
+        self.pulse = deque(maxlen=90)           # (when, health) of the last seconds
         self.kind, self.sure = None, False      # weapon in hand; not sure until the first swap of our own
         self.entered = set()                   # rooms walked into this run; a chapter is not left with one unseen
         self.boss_at = None                    # since when we have been at the black boss without killing it
@@ -163,6 +166,7 @@ class Hunter:
         if own:
             # Swords flying over the bar hide its fill for a moment, so only a lasting low level counts.
             self.levels.append((now, own[2]))
+            self.pulse.append((now, own[2]))
             self.bar, self.health, self.health_at = own, max(v for t, v in self.levels if now-t < .4), now
         self.follow(bars, now)
 
@@ -271,6 +275,10 @@ class Hunter:
             f["d"] = min(f["d"], math.dist(self.here, (f["x"], f["foot"])))      # we may have moved on since
         self.live = [f for f in self.foes if now-f["at"] < (.1 if f["d"] < SWORD*1.4 and f["fill"] <= deadly else .35)]
         # The marker lingers a moment on the minimap.
+        beast = next((f["target"] for f in self.live if f["target"] and f["target"]["kind"] not in ("적", "흑귀")
+                      and f["d"] < SWORD*1.5), None)
+        if beast:
+            self.menace = beast, now
         self.done = ({id(f["target"]) for f in self.foes if f["d"] < SWORD*1.4 and f["fill"] <= deadly}
                      - {id(f["target"]) for f in self.live})
         self.doubt(now)
@@ -322,10 +330,13 @@ class Hunter:
         self.coach.count("사망")
         foe = min(self.foes, key=lambda f: f["d"], default=None)
         t = foe and foe["target"]
-        if t and t["kind"] != "적":
+        if not t or t["kind"] == "적":           # the picture darkens and bars are gone: who was beside us just before?
+            t = self.menace[0] if now-self.menace[1] < 6 else t
+        if t and t["kind"] not in ("적", "흑귀") and t["rest"] <= now:
             self.give_up(t, now)
         # The last reading before the jump: near full means the position was misread, not that we died.
         self.well_mid, self.well_wait = False, 0
+        self.refill = self.full_at = now
         self.say("사망, 우물에서 다시 출발", self.room, t["kind"] if t else "", f"체력 {self.health:.2f}")
         self.fell = [(t, n) for t, n in self.fell if now-t < 600]+[(now, self.room)]
         self.foes, self.live, self.plan, self.boss_at = [], [], None, None
@@ -351,7 +362,7 @@ class Hunter:
     def beyond(self, f, now):
         """An enemy we could not scratch, left for later: its bar must not hold us."""
         t = f["target"]
-        return bool(t and t.get("misses") and t["rest"] > now)
+        return bool(t and (t.get("misses") or t.get("fails")) and t["rest"] > now)
 
     # ---- where to go ----------------------------------------------------------------------------------------------
 
@@ -385,7 +396,10 @@ class Hunter:
         if self.barred(name, now):
             return []
         out = []
+        beasts = [(t["x"], t["y"]) for t in self.targets.items if t.get("fails") and t["rest"] > now and t["dead"] is None]
         for t in self.targets.items:
+            if t["kind"] == "적" and any(math.dist((t["x"], t["y"]), b) < 60 for b in beasts):
+                continue            # beside something that kills us
             if t["rest"] > now or id(t) in self.done or t["n"] < 3 and t["dead"] is None:
                 continue
             x, y = (t["x"], t["y"]) if t["dead"] is None else (t["hx"], t["hy"])
@@ -583,10 +597,23 @@ class Hunter:
         # 12-29: respawn is the north rim. start2/demo stand near (736, 18); south rim y~32.
         # One stick step can cross the middle, so hold once the feet have reached it.
         # 12-31: a full bar can read .98. And a well that has not healed us in 15 s will not: go on for a minute.
-        thirsty = self.here and abs(self.here[0]-733) < 45 and self.here[1] < 80 and self.health < .97
+        # After a death there is no leaving before it is full. Five minutes means something is broken: do not lose the night.
+        if self.health < .97:
+            self.full_at = now
+        if self.refill and (now-self.full_at > .5 or now-self.refill > 300):
+            self.say("우물에서 회복 끝", f"체력 {self.health:.2f}", f"{now-self.refill:.0f}초")
+            self.refill = 0
+        near = self.here and abs(self.here[0]-733) < 45 and self.here[1] < 80
+        if self.refill and not near:
+            self.well_mid = False
+            if self.room == "1-1":
+                return self.walk((736, 25), now, None)
+            if self.travel("1-1", now):
+                return
+        thirsty = near and (self.health < .97 or self.refill)
         if not thirsty or self.health > self.well_best+.02:
             self.well_best, self.well_at = self.health if thirsty else 0, now
-        if thirsty and 15 < now-self.well_at < 75:
+        if thirsty and not self.refill and 15 < now-self.well_at < 75:
             thirsty = False
         if thirsty:
             if self.well_mid or self.here[1] >= 23 and abs(self.here[0]-736) <= 8 or math.dist(self.here, (736, 25)) <= 4:
@@ -747,6 +774,15 @@ class Hunter:
         if now-self.health_at > 1.5:
             # A blinked own bar must not end a retreat: 12-27 18:18 opened the bag and died in 7-2.
             return self.flee_until >= now
+        beast, seen = self.menace
+        if beast and now-seen < .5 and beast["rest"] <= now and beast.get("level", 1) > .2:
+            # Health taken per second lately. 12-31 7-1: from .56 to .03 in five seconds, so .35 was too late.
+            before = max((v for t, v in self.pulse if 1 < now-t < 2.5), default=self.health)
+            if self.health < .6 and self.health-(before-self.health) < .3:
+                self.give_up(beast, now)
+                self.flee_until, self.brave_until = now+18, now+40
+                self.coach.count("후퇴")
+                self.say("너무 강함, 나중에", self.room, beast["kind"], self.health)
         if self.flee_until < now:
             if self.health > .35 or now < self.brave_until or not any(f["d"] < 75 for f in foes):
                 return False

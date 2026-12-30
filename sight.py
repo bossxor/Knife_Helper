@@ -325,6 +325,16 @@ def icons(m):
         if w >= 26 and h <= 26 and w > 1.45*h:
             put("파란갓", cx, cy)
     top = p.max(2)
+    # The event's black boss in 1-5: a dark demon face with red eyes. A cooling icon's green ring rules it out.
+    # 12-29: the face blob was only 155 dark pixels, under the old 250, and 중간보스 claimed the same spot first.
+    red, ring = (R > 110) & (R-G > 60) & (R-B > 45), (G > 160) & (G-R > 80)
+    for a, b, c, d, n, *_ in _blobs(top < 66):
+        if 26 <= c-a <= 40 and 22 <= d-b <= 34 and n >= 140 and red[b:d, a:c].sum() >= 40 and not ring[b:d, a:c].any():
+            # A purple midboss can match the size and red count. The black boss face is dark in the middle.
+            # 12-29 23:09: the player avatar on a black disc also matched; its red is the hat, only on top.
+            mid = (b+d)//2
+            if top[int((b+d)/2), int((a+c)/2)] < 66 and red[mid:d, a:c].sum() >= 8:
+                put("흑귀", (a+c)/2, (b+d)/2)
     for kind, mask, need in (
             ("무기", (abs(R-66) < 26) & (abs(G-198) < 17) & (abs(B-122) < 22), 110),
             ("무기", (R > 228) & (abs(G-203) < 17) & (abs(B-75) < 30), 110),
@@ -342,9 +352,4 @@ def icons(m):
     for x, y, w, h in _peaks((abs(R-253) < 16) & (abs(G-192) < 17) & (abs(B-76) < 30), 45, 8):
         if 5 <= w <= 15 and 13 <= h <= 26:
             put("느낌표", x, y+8)
-    # The event's black boss in 1-5: a dark demon face with red eyes. A cooling icon's green ring rules it out.
-    red, ring = (R > 110) & (R-G > 60) & (R-B > 45), (G > 160) & (G-R > 80)
-    for a, b, c, d, n, *_ in _blobs(top < 66):
-        if 26 <= c-a <= 40 and 22 <= d-b <= 34 and n >= 250 and red[b:d, a:c].sum() >= 15 and not ring[b:d, a:c].any():
-            put("흑귀", (a+c)/2, (b+d)/2)
     return out

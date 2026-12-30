@@ -2,6 +2,8 @@
 import math
 import random
 
+import numpy as np
+
 import hunt
 import sight
 import world
@@ -121,7 +123,7 @@ class Game:
                 self.step(tick/5)
             spot, top, marks, bars = self.picture()
             self.bot.note(spot, top, marks, (293, 657, 1.0), bars, self.t)
-            self.bot.act(None, self.t)
+            self.bot.act(np.zeros((1560, 720, 3), np.uint8), self.t)
             room = self.bot.room
             if not self.visits or self.visits[-1] != room:
                 self.visits.append(room)

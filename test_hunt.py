@@ -301,6 +301,28 @@ class Place(unittest.TestCase):
         g.bot.goal = "4-2"
         self.assertEqual(g.bot.next_goal(g.t), "4-2")
 
+    def test_a_blink_does_not_swap_the_goal_to_an_earlier_room(self):
+        # 12-27 18:16: the goal swapped 3-1/3-2 every 0.3s. A marker missed for a few frames
+        # is marked dead, the chosen room looks empty, and the earlier live room takes over.
+        row, l, r = ATLAS.rooms["3-3"]
+        g = simulate.Game([], at=((l+r)/2, row*world.PITCH+70))
+        g.run(.3)
+        for name in ATLAS.order:
+            for x in g.bot.pieces(name):
+                g.bot.glance[f"{name}/{x:.0f}"] = round(g.t)
+        pitch = world.PITCH
+        early = dict(x=1100, y=2*pitch+60, hx=1100, hy=2*pitch+60, kind="적", seen=g.t, n=9,
+                     dead=None, wait=None, rest=0, lost=0)
+        late = dict(x=1700, y=2*pitch+60, hx=1700, hy=2*pitch+60, kind="적", seen=g.t, n=9,
+                    dead=None, wait=None, rest=0, lost=0)
+        g.bot.targets.items.extend([early, late])
+        g.bot.entered.update(["3-1", "3-2", "3-3"])
+        g.bot.goal = "3-2"
+        self.assertEqual(g.bot.room, "3-3")
+        self.assertEqual(g.bot.next_goal(g.t), "3-2")
+        late["dead"] = g.t
+        self.assertEqual(g.bot.next_goal(g.t), "3-2")
+
     def test_a_respawn_far_behind_does_not_cut_the_tour_short(self):
         # 12-26 00:16: 4-3 was done and the bot went back to 1-1, so 5 to 7 were never reached.
         row, l, r = ATLAS.rooms["4-3"]
@@ -394,6 +416,79 @@ class BlackBoss(unittest.TestCase):
         self.assertNotIn("1-5", g.visits)
         self.assertNotEqual(g.bot.goal, "1-5")
 
+    def test_sticks_to_the_black_boss_instead_of_running_away(self):
+        # 12-28: the user: do not wander off the boss, stay on it and keep hitting.
+        g = simulate.Game([("흑귀", 1380, 256)], at=(1300, 256), life=1000)
+        note, health = g.bot.note, [1.0]
+        g.bot.note = lambda spot, top, marks, own, bars, now: note(spot, top, marks, (*own[:2], health[0]), bars, now)
+        walkable = g.open
+        g.open = lambda x, y: walkable(x, y) and math.dist((x, y), (1380, 256)) > 32
+        g.run(2)
+        health[0] = .2
+        far = []
+        g.run(4, watch=lambda game: far.append(math.dist((game.x, game.y), (1380, 256))))
+        self.assertLess(max(far), 55)
+        self.assertEqual(g.bot.room, "1-5")
+
+    def test_waits_at_the_well_until_health_is_full(self):
+        # 12-28: the user: after dying, fill health at the well before leaving.
+        g = simulate.Game(even("1-1"), at=(733, 60))
+        note, health = g.bot.note, [.4]
+        g.bot.note = lambda spot, top, marks, own, bars, now: note(spot, top, marks, (*own[:2], health[0]), bars, now)
+        g.run(.4)
+        g.bot.died(g.t)
+        start = (g.x, g.y)
+        g.run(2)
+        self.assertLess(math.dist((g.x, g.y), start), 25)
+        self.assertLess(math.dist((g.x, g.y), (733, 60)), 40)
+        health[0] = 1.0
+        g.run(3)
+        self.assertGreater(math.dist((g.x, g.y), (733, 60)), 40)
+
+    def test_walks_to_the_well_center_before_waiting(self):
+        # 12-29: respawn is the north rim. start2/demo stand near (736, 18);
+        # south rim y~32, so the middle is near (736, 25). (744, 24) is east of that stand.
+        g = simulate.Game(even("1-1"), at=(736, 18))
+        note, health = g.bot.note, [.4]
+        g.bot.note = lambda spot, top, marks, own, bars, now: note(spot, top, marks, (*own[:2], health[0]), bars, now)
+        g.bot.died(g.t)
+        g.x, g.y = 736, 18
+        g.run(2.5)
+        self.assertGreater(g.y, 21)
+        self.assertLess(g.y, 32)
+        self.assertLess(math.dist((g.x, g.y), (736, 25)), 6)
+        g.run(1)
+        self.assertLess(math.dist((g.x, g.y), (736, 25)), 8)
+        health[0] = 1.0
+        g.run(3)
+        self.assertGreater(math.dist((g.x, g.y), (736, 25)), 40)
+
+    def test_keeps_hitting_the_boss_when_the_map_cannot_be_placed(self):
+        # 12-28 22:18 and 22:46: locate failed in 1-5, the stick was released, then the goal left the boss.
+        g = simulate.Game([("흑귀", 1380, 256)], at=(1300, 256), life=1000)
+        g.run(2)
+        self.assertEqual(g.bot.room, "1-5")
+        with patch.object(g.bot, "sense", lambda h, now: False):
+            g.bot.tick(None, g.t+1)
+        self.assertNotEqual(g.bot.pushed[-1][1:], (0, 0))
+
+    def test_relocate_does_not_leave_the_boss_for_another_room(self):
+        # 12-28 22:46: after 위치 다시 잡음 the goal jumped to 3-1, then back to 1-5.
+        g = simulate.Game([("흑귀", 1380, 256), ("적", 1100, 2*world.PITCH+60)], at=(1300, 256), life=1000)
+        g.run(2)
+        self.assertEqual(g.bot.room, "1-5")
+        g.bot.forget()
+        g.bot.here = (1380, 256)
+        g.bot.room = "1-5"
+        g.bot.foes, g.bot.live = [], []
+        for t in g.bot.targets.items:
+            if t["kind"] == "흑귀":
+                t["seen"], t["dead"] = g.t-12, g.t-12
+        for x in g.bot.pieces("1-5"):
+            g.bot.glance[f"1-5/{x:.0f}"] = g.t
+        self.assertEqual(g.bot.next_goal(g.t), "1-5")
+
+
 
 def left_end_of_6_4(*args, **kwargs):
     """A game at the bamboo the bot struggled with; it leaves that spot to the user now, so put it back on the map."""
@@ -440,6 +535,32 @@ class Health(unittest.TestCase):
             g.run(6)                                        # out of its bar's sight: the held weapon expires
         self.assertGreater(g.bot.flee_until, g.t)
         self.assertEqual(mid_flight, [False])               # the swap to the special one, none while running
+
+    def test_no_bag_when_the_health_bar_blinks_during_retreat(self):
+        # 12-27 18:18 7-2: retreated at 0.22, then 4 s later swapped back and died.
+        # hide() gives up when the own bar is unread for 1.5 s, and arm() opens the bag.
+        g = simulate.Game([("파란갓", 2900, 440)], at=(2900, 460), life=6.0)
+        note, swap, health, hide_own, mid_flight = g.bot.note, g.swap, [1.0], [False], []
+
+        def wrapped(spot, top, marks, own, bars, now):
+            if hide_own[0]:
+                own = None
+            elif own:
+                own = (*own[:2], health[0])
+            return note(spot, top, marks, own, bars, now)
+
+        g.bot.note = wrapped
+        g.swap = lambda kind: mid_flight.append(g.bot.flee_until > g.t) or swap(kind)
+        with patch.object(hunt.sight, "ranks", lambda h, x, y: (-2, 2, -2)):
+            g.run(5)
+            self.assertEqual(g.kind, 1)
+            health[0] = .2
+            g.run(1)
+            self.assertGreater(g.bot.flee_until, g.t)
+            hide_own[0] = True
+            g.run(3)
+        self.assertGreater(g.bot.flee_until, g.t)
+        self.assertEqual(mid_flight, [False])
 
     def test_recovered_health_allows_the_next_retreat(self):
         g = simulate.Game([], at=(733, 60))
@@ -692,6 +813,38 @@ class Weapon(unittest.TestCase):
                 foe["gone"] = g.t+2
             g.run(1.5)
         self.assertEqual(g.kind, 1)
+
+    def test_a_black_boss_mark_outside_1_5_is_ignored(self):
+        # 12-29 23:15: a false 흑귀 in 3-3 pulled the goal 3-1↔3-3 and left the real boss in 1-5.
+        row, l, r = ATLAS.rooms["3-3"]
+        g = simulate.Game([("흑귀", (l+r)/2, row*world.PITCH+70), *even("3-1")],
+                          at=(ATLAS.rooms["3-1"][1]+80, 2*world.PITCH+80), life=4)
+        g.run(6)
+        self.assertIsNone(g.bot.boss(g.t))
+        self.assertNotEqual(g.bot.goal, "3-3")
+        self.assertNotIn("3-3", g.visits)
+
+    def test_the_black_boss_uses_the_weapon_its_bar_asks_for(self):
+        # 12-29: 1-5 always equipped weapon 1. The boss fight never read the bar, so a later life kept the wrong sword.
+        g = simulate.Game([("흑귀", 1380, 256)], at=(1300, 256), life=1000)
+        g.kind = 0
+        walkable = g.open
+        g.open = lambda x, y: walkable(x, y) and math.dist((x, y), (1380, 256)) > 32
+        with patch.object(hunt.sight, "ranks", lambda h, x, y: (-2, -2, 2)):
+            g.run(8)
+        self.assertEqual(g.kind, 2)
+
+    def test_boss_weapon_swap_survives_a_bar_without_a_marker(self):
+        # 12-29 23:29: 1-5에서 보스 바로 ranks를 읽다 무기를 바꿨는데, 바에 붙은 표적이 없어 죽었다.
+        from collections import Counter
+        g = simulate.Game([("흑귀", 1380, 256)], at=(1300, 256), life=1000)
+        g.run(1)
+        g.bot.kind, g.bot.goal, g.bot.room, g.bot.swap_at = 0, "1-5", "1-5", 0
+        special = dict(at=g.t, px=(120, 400), marks=Counter({(-2, -2, 2): 3}), target=None, d=20)
+        with patch.object(hunt.sight, "worn", lambda h: 0), \
+             patch.object(hunt.sight, "ranks", lambda h, x, y: (-2, -2, 2)):
+            g.bot.equip = lambda kind: True
+            self.assertTrue(g.bot.arm(None, special, g.t+3))
 
 
 if __name__ == "__main__":

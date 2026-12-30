@@ -84,6 +84,30 @@ class BlackBoss(unittest.TestCase):
         seen = world.view(frame(self, "boss_1227"))
         self.assertEqual([k for k, _, _ in sight.icons(seen[3])].count("흑귀"), 1)
 
+    def test_todays_boss_icon_is_not_taken_for_a_midboss(self):
+        # 12-29 22:35: the 1-5 boss icon was read as 중간보스, so the bot did not stick to it and stood still.
+        import world
+        seen = world.view(frame(self, "boss_1227"))
+        kinds = [k for k, _, _ in sight.icons(seen[3])]
+        self.assertEqual(kinds.count("흑귀"), 1)
+        self.assertEqual(kinds.count("중간보스"), 0)
+        # A purple midboss must not be read as the black boss.
+        for name in ("field", "now6"):
+            seen = world.view(m.half(frame(self, name)))
+            kinds = [k for k, _, _ in sight.icons(seen[3])]
+            self.assertEqual(kinds.count("흑귀"), 0, name)
+            self.assertEqual(kinds.count("중간보스"), 1, name)
+
+    def test_the_player_avatar_is_not_the_black_boss(self):
+        # 12-29 23:09: boss_1229 is 7-1 and boss_1229b is 2-3. The dark blob is the player on a black disc,
+        # red only on the hat. Reading it as 흑귀 moved the boss off 1-5, so the real one was left alone.
+        import world
+        for name, room_icon in (("boss_1229", "보스"), ("boss_1229b", "빨간갓")):
+            seen = world.view(m.half(frame(self, name)))
+            kinds = [k for k, _, _ in sight.icons(seen[3])]
+            self.assertEqual(kinds.count("흑귀"), 0, name)
+            self.assertIn(room_icon, kinds, name)
+
 
 class Shop(unittest.TestCase):
     def test_free_spots(self):

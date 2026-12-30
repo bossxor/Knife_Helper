@@ -66,6 +66,9 @@ class Hunter:
         self.phone, self.coach, self.say, self.trace = phone, coach, say, trace
         self.atlas = world.Atlas()
         self.targets = world.Targets(coach.data.setdefault("targets", []))
+        # 12-29: a false 흑귀 from the player avatar was saved off 1-5 and kept pulling the hunt.
+        self.targets.items = [t for t in self.targets.items
+                              if t["kind"] != "흑귀" or self.atlas.room(t["x"], t["y"]) == "1-5"]
         self.glance = coach.data.setdefault("glance", {})      # "room/piece" -> when it was last on the minimap
         self.closed = coach.data.setdefault("closed", {})      # door -> do not try again before
         self.spot = self.here = self.room = self.goal = self.bar = None
@@ -77,6 +80,7 @@ class Hunter:
         self.missing = {}                       # door -> looks in a row at which its line was not solid
         self.bare = {}                          # id of a marker on screen -> since when it shows no health bar
         self.health, self.health_at, self.seen_at = 1.0, 0, 0
+        self.well_mid, self.well_wait = False, 0
         self.levels = deque(maxlen=15)
         self.kind, self.sure = None, False      # weapon in hand; not sure until the first swap of our own
         self.entered = set()                   # rooms walked into this run; a chapter is not left with one unseen
@@ -121,6 +125,8 @@ class Hunter:
             self.entered.add(name)
         if name and name != self.room:
             self.room, self.room_at, self.plan, self.foes, self.live = name, now, None, [], []     # behind the door: past
+        marks = [m for m in marks if m[0] != "흑귀"
+                 or self.atlas.room(m[1]+dx, m[2]-top+PITCH*dr) == "1-5"]
         for t in self.targets.update(marks, top, dr, dx, now):
             if span(here, (t["x"], t["y"])) < 1000:
                 self.kills += 1
@@ -262,6 +268,7 @@ class Hunter:
         if t and t["kind"] != "적":
             self.give_up(t, now)
         # The last reading before the jump: near full means the position was misread, not that we died.
+        self.well_mid, self.well_wait = False, 0
         self.say("사망, 우물에서 다시 출발", self.room, t["kind"] if t else "", f"체력 {self.health:.2f}")
         self.foes, self.live, self.plan, self.boss_at = [], [], None, None
         for boss in self.targets.items:         # however long ago its icon was seen: we may have died while not looking
@@ -308,8 +315,9 @@ class Hunter:
 
     def barred(self, name, now):
         """The black boss in there is left for later: it killed us or outlasted us, whatever else we come for."""
-        return any(t["kind"] == "흑귀" and t["rest"] > now and self.atlas.room(t["x"], t["y"]) == name
-                   for t in self.targets.items)
+        return name == "1-5" and any(t["kind"] == "흑귀" and t["rest"] > now
+                                    and self.atlas.room(t["x"], t["y"]) == "1-5"
+                                    for t in self.targets.items)
 
     def stops_in(self, name, now):
         """Everything worth visiting in a room: live targets, due returns, parts not seen for a while."""
@@ -335,7 +343,7 @@ class Hunter:
         """The black boss while its icon was seen lately: one that vanished under our feet must not hold us."""
         return next((t for t in self.targets.items
                      if t["kind"] == "흑귀" and t["dead"] is None and t["n"] >= 4 and now-t["seen"] < 10
-                     and t["rest"] <= now), None)
+                     and t["rest"] <= now and self.atlas.room(t["x"], t["y"]) == "1-5"), None)
 
     def next_goal(self, now):
         """The next room in number order that has something to do."""
@@ -343,6 +351,15 @@ class Hunter:
         boss = self.boss(now)
         if boss and self.atlas.room(boss["x"], boss["y"]) in routes:
             return self.atlas.room(boss["x"], boss["y"])
+        # Locate can fail in 1-5; after 위치 다시 잡음 the icon is stale and the goal left for 3-1.
+        if self.boss_at and now-self.boss_at < 180:
+            held = next((t for t in self.targets.items
+                         if t["kind"] == "흑귀" and t["rest"] <= now
+                         and self.atlas.room(t["x"], t["y"]) == "1-5"), None)
+            if held:
+                name = self.atlas.room(held["x"], held["y"]) or "1-5"
+                if name in routes or self.room == name:
+                    return name
         # Clear this room first. A leftover in an earlier room must not pull us out mid-fight.
         # A 무기 icon on the way still does not outrank the numbered goal.
         # A target left for later holds us only while the swords reach it anyway.
@@ -358,6 +375,13 @@ class Hunter:
         if self.goal and self.goal != self.room and self.goal in routes:
             stops = self.stops_in(self.goal, now)
             if any(s.why for s in stops) or stops and self.room and self.goal[0] != self.room[0]:
+                return self.goal
+            # A marker missed for a few frames is marked dead, so the room looks empty and the goal
+            # jumped 3-1/3-2 every 0.3s on 12-27 18:16. Keep walking there while it was just seen.
+            if not self.barred(self.goal, now) and any(
+                    t["dead"] is not None and t["n"] >= 3 and t["rest"] <= now and now-t["seen"] < 2
+                    and self.atlas.room(t["hx"], t["hy"]) == self.goal
+                    and self.atlas.reachable(self.goal, t["hx"]) for t in self.targets.items):
                 return self.goal
         # After this room, take the next unseen room of the same chapter. Do not jump back past it.
         if self.room:
@@ -465,7 +489,13 @@ class Hunter:
     def tick(self, h, now):
         """Look once, act once. False when the position is unknown."""
         if not self.sense(h, now):
-            if now-self.seen_at > .4:
+            # Keep hitting the black boss while the map cannot be placed.
+            held = next((t for t in self.targets.items
+                         if t["kind"] == "흑귀" and t["rest"] <= now
+                         and self.atlas.room(t["x"], t["y"]) == "1-5"), None)
+            if self.boss_at and self.here and held and now-self.boss_at < 180:
+                self.walk((held["x"], held["y"]), now, None)
+            elif now-self.seen_at > .4:
                 self.push(0, 0, now)
             return False
         self.act(h, now)
@@ -479,6 +509,19 @@ class Hunter:
     def act(self, h, now):
         if not self.room:
             return self.push(0, 0, now)
+        # After dying the well fills health: stand in the middle, leave only when it is full.
+        # 12-29: respawn is the north rim. start2/demo stand near (736, 18); south rim y~32.
+        # One stick step can cross the middle, so hold once the feet have reached it.
+        if self.here and abs(self.here[0]-733) < 45 and self.here[1] < 80 and self.health < .99:
+            if self.well_mid or self.here[1] >= 23 or math.dist(self.here, (736, 25)) <= 4:
+                self.well_mid = True
+                return self.push(0, 0, now)
+            # Picture lag is longer than the walk: pulse, then wait to see the new spot.
+            if now >= self.well_wait:
+                self.well_wait = now+LAG
+                return self.push((736-self.here[0])*FIELD[0], (25-self.here[1])*FIELD[1], now)
+            return self.push(0, 0, now)
+        self.well_mid = False
         foes = [f for f in self.live if f["skip"] < now and not self.beyond(f, now)]
         # Specials in another room must not pull us off the numbered goal.
         boss = self.boss(now)
@@ -488,7 +531,8 @@ class Hunter:
             if now-self.boss_at > 180:          # it heals fully each time its green bar fills: too strong for now
                 boss["rest"], self.boss_at = now+600, None
                 self.say("검은 보스 3분 안에 못 잡음, 나중에", self.room)
-            elif not (self.hide(foes, now) or self.arm(h, None, now)):
+            elif not self.arm(h, min(self.live, key=lambda f: f["d"], default=None), now):
+                # Stay on it and keep hitting. Running off at low health let it heal, and the user asked to stick.
                 # Its body is solid and only its sides are in reach of the swords: get level with it, then lean on it.
                 x, y = boss["x"], boss["y"]-8
                 side = 1 if self.here[0] > x else -1
@@ -625,7 +669,8 @@ class Hunter:
     def hide(self, foes, now):
         """Nearly dead: walk away from enemies until most health is back."""
         if now-self.health_at > 1.5:
-            return False
+            # A blinked own bar must not end a retreat: 12-27 18:18 opened the bag and died in 7-2.
+            return self.flee_until >= now
         if self.flee_until < now:
             if self.health > .35 or now < self.brave_until or not any(f["d"] < 75 for f in foes):
                 return False
@@ -661,7 +706,7 @@ class Hunter:
     def arm(self, h, special, now):
         """One weapon per chapter; only a special enemy nearby justifies another swap."""
         self.kind = sight.worn(h)
-        if special and special["at"] == now:
+        if special and special["at"] == now and h is not None:
             special["marks"][sight.ranks(h, *special["px"])] += 1
         if self.kind is not None:
             self.blind = None
@@ -698,7 +743,8 @@ class Hunter:
         # A wrong weapon does a tenth of the damage: retry soon. But 256 failures in a row happened, so then rest.
         self.swap_at = now+(2.5 if ok else 1.5 if self.fails < 3 else 30)
         self.coach.count("장비 교체" if ok else "장비 교체 실패")
-        self.say("장비", want+1, "확인" if ok else "실패", self.room, special["target"]["kind"] if special else "")
+        self.say("장비", want+1, "확인" if ok else "실패", self.room,
+                 special["target"]["kind"] if special and special.get("target") else "")
         return True
 
     def equip(self, kind):

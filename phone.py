@@ -100,6 +100,12 @@ class Phone:
                 self._send("cmd input motionevent UP", *self.held)
                 self.held = None
 
+    def lift(self):
+        """Let go whatever we believe we hold, so that the next push puts the joystick's middle anew."""
+        with self.lock:
+            self._send("cmd input motionevent UP", *(self.held or STICK))
+            self.held = None
+
     def tap(self, x, y):
         self.release()
         with self.lock:

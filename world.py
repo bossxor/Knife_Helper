@@ -6,22 +6,60 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
-from sight import MAP, runs
+from sight import MAP, icons, runs
 
 PITCH, TALL = 186, 140       # a row of rooms every 186 map pixels; a room is 140 tall
 HERE = 1008, 364             # the player's feet on the minimap, display pixels
 FIELD = 9.4, 7.0             # field pixels per map pixel, across and down
 SPEED = 1800                 # field pixels per second at full stick
 BAND = 14                    # stay this far inside a room when lining up with a door
+BLINK = 60                   # a marker back sooner than this only blinked; the quickest real return took over 90 s
+GREY = -1                    # the "chapter" of the grey boss room 1-5
 COLOR = {1: (61, 90, 59), 2: (106, 61, 34), 3: (59, 87, 112), 4: (61, 73, 116), 5: (90, 50, 79),
-         6: (42, 75, 87), 7: (107, 82, 49), 8: (92, 92, 92)}      # 8 is the grey boss room 1-5
+         6: (42, 75, 87), 7: (107, 82, 49), GREY: (92, 92, 92)}
 
 
 def opened(i):
     """The expanded map window, on a full-resolution capture."""
     button = i[178:226, -92:-47].astype(int)
     return (np.abs(button-[230, 93, 106]) < 12).all(2).sum() > 500 and i[201, -70, 1] < 80
+
+
+WIDE = 170, 1440, 66, 1406   # the expanded map on a full capture: top, bottom, left, right
+ZOOM = .797                  # its size against the minimap
+
+
+def expanded(i, atlas):
+    """The expanded map read against the atlas: (enemy markers in map coordinates, (left, top, right, bottom) shown)."""
+    a, b, c, d = WIDE
+    p = i[a:b, c:d].astype(np.int16)
+    size = round((d-c)/ZOOM/2), round((b-a)/ZOOM/2)
+    grey = (np.abs(p-56).max(2) <= 7).mean(1)
+    step = PITCH*ZOOM
+    rows = np.arange(b-a)
+    top = max(range(round(step)), key=lambda t: (lambda gap: grey[gap].mean()-grey[~gap].mean())(
+        (rows-t) % step > TALL*ZOOM+2))             # where the rooms of a row begin
+    pieces = []
+    for k in range(math.ceil((b-a-top)/step)):
+        y = round(top+k*step)
+        line = np.median(p[y+20:y+90], 0) if y+90 < b-a else None
+        if line is None:
+            break
+        for u, v in runs(np.abs(line-56).max(1) > 7):
+            ch = chapter(np.median(line[u+2:v-2], 0)) if v-u > 40 else None
+            if ch:
+                pieces.append((k, u/ZOOM, v/ZOOM, u <= 2, v >= d-c-2, ch))
+    spot = atlas.locate((0, pieces, [], None))
+    if not spot:
+        return None
+    dr, dx = spot
+    dy = dr*PITCH-top/ZOOM
+    small = np.array(Image.fromarray(i[a:b, c:d]).resize(size, Image.BOX))
+    marks = [(kind, x+dx, y+dy) for kind, x, y in icons(small, True)
+             if not (x*ZOOM < 190 and y*ZOOM < 90 or x*ZOOM > d-c-70 and y*ZOOM < 70)]      # weapon legend, close button
+    return marks, (dx, dy, dx+(d-c)/ZOOM, dy+(b-a)/ZOOM)
 
 
 def span(a, b):
@@ -37,18 +75,24 @@ def clean(p, gap):
     return np.stack([(p[..., 0]-(gap[0]-gap[1]))/k, p[..., 1]/k, p[..., 2]/k], -1)
 
 
-def chapter(rgb):
+def part(name):
+    """The chapter of a room name, as text: "10" for "10-2"."""
+    return name.split("-")[0]
+
+
+def chapter(rgb, colors=COLOR):
     def fit(q, slack):
-        d = {n: (np.abs(q-np.array(v))*(.4, 1, 1)).max() for n, v in COLOR.items()}
-        best = min(d, key=d.get)
-        return best if d[best] <= slack else None
+        d = {n: (np.abs(q-np.array(v))*(.4, 1, 1)).max() for n, v in colors.items()}
+        best = min(d, key=d.get, default=None)
+        return best if d and d[best] <= slack else None
     # A cleared room is painted about half as bright as its chapter colour. Doubling it doubles the video noise
     # too: the stream read 10 off where a screenshot read 8, and a locked grey area reads 14.
     return fit(rgb, 9) or fit(np.asarray(rgb)*2, 11)
 
 
 def view(h):
-    """(top edge of the current room, room pieces, doors, cleaned picture) in display pixels, or None."""
+    """(top edge of the current room, room pieces, doors, cleaned picture, pieces of no known chapter colour) in
+    display pixels, or None. The last have their colour in place of a chapter."""
     m = h[MAP[0]:MAP[1], MAP[2]:MAP[3]].astype(np.int16)
     H, W = m.shape[:2]
     oy, ox = MAP[0], MAP[2]
@@ -63,7 +107,7 @@ def view(h):
     if not bands:
         return None
     gap = np.median(np.concatenate(bands), 0)
-    pieces, doors = [], []
+    pieces, doors, odd = [], [], []
 
     def white(p):
         q = clean(p, gap)
@@ -72,11 +116,16 @@ def view(h):
         y = round(top+93*k)
         a, b = max(0, y+5), min(H, y+65)
         if b-a >= 14:
-            line, part = clean(np.median(m[a:b], 0), gap), []
+            wide = 351 if b <= 60 else W         # beside the map button hardly anything is left of the top row
+            line, part = clean(np.median(m[a:b, :wide], 0), gap), []
+            strange = []
             for u, v in runs(np.abs(line-56).max(1) > 7):
                 if v-u < 5:
                     continue
-                ch = chapter(np.median(line[u+1:v-1], 0))
+                rgb = np.median(line[u+1:v-1], 0)
+                ch = chapter(rgb)
+                if ch is None and v-u >= 10:
+                    strange.append([u, v, tuple(map(float, rgb))])
                 if part and u-part[-1][1] < 9 and (ch is None or part[-1][2] in (ch, None)):
                     part[-1][1], part[-1][2] = v, part[-1][2] or ch
                 else:
@@ -95,7 +144,10 @@ def view(h):
                 fixed.append([u, v, ch])
                 i += 1
             part = fixed
-            pieces += [(k, (ox+u)*2, (ox+v)*2, u <= 1, v >= W-1, ch) for u, v, ch in part]
+            pieces += [(k, (ox+u)*2, (ox+v)*2, u <= 1, v >= wide-1, ch) for u, v, ch in part]
+            strange = [s for s in strange if not any(p[0] < s[1] and s[0] < p[1] for p in part)]
+            odd += [(k, (ox+u)*2, (ox+v)*2, u <= 1, v >= wide-1, rgb) for u, v, rgb in strange]
+            part = sorted(part+strange, key=lambda p: p[0])
             if 0 <= y+30 and y+40 <= H:
                 for p, q in zip(part, part[1:]):
                     if 10 <= q[0]-p[1] <= 25 and white(m[y+30:y+40, p[1]+2:q[0]-2]).mean(1).max() > .9:
@@ -109,7 +161,7 @@ def view(h):
     def real(d):      # the weapon legend and the avatar draw white lines of their own
         y = (oy+top+93*d[0]+(35 if d[1] == "우" else 82))*2
         return not (d[2] < 830 and y < 300) and not (abs(d[2]-HERE[0]) < 48 and 270 < y < 410)
-    return (oy+top)*2, pieces, [d for d in doors if real(d)], clean(m, gap)
+    return (oy+top)*2, pieces, [d for d in doors if real(d)], clean(m, gap), odd
 
 
 class Atlas:
@@ -119,7 +171,12 @@ class Atlas:
                       for n, (row, l, r) in data["rooms"].items()}
         self.doors = [tuple(d[:3]) for d in data["doors"]]
         self.walls = data["walls"]          # nothing west of these is reachable (6-4: the user hunts that end)
-        self.order = sorted(self.rooms)
+        self.base = set(self.rooms)
+        self.colors, self.fresh, self.lines, self.looked = {}, [], [], None     # see survey()
+        self.link()
+
+    def link(self):
+        self.order = sorted(self.rooms, key=lambda n: tuple(map(int, n.split("-"))))
         self.links = defaultdict(list)      # room -> (door, where to stand, where it leads, next room)
         for door in self.doors:
             row, side, x = door
@@ -145,12 +202,115 @@ class Atlas:
     def reachable(self, name, x):
         return x > self.walls.get(name, -1e5)
 
+    def recall(self, saved):
+        """Take up the rooms learned in earlier runs; survey() keeps `saved` up to date."""
+        self.saved = saved
+        self.colors = {int(n): tuple(c) for n, c in saved.setdefault("colors", {}).items()}
+        for name, (row, l, r, left, right) in saved.setdefault("rooms", {}).items():
+            if not any(q == row and a < r and l < b for q, a, b in self.rooms.values()):    # atlas.json has it by now
+                self.rooms[name] = row, l, r
+                self.fresh.append(dict(name=name, row=row, lo=l, hi=r, far=([l]*3, [r]*3), n=99, rgb=[], ch=int(part(name)),
+                                       l=[l]*5 if left else [], r=[r]*5 if right else []))
+        self.doors += [tuple(d) for d in saved.setdefault("doors", [])
+                       if not any(d[:2] == list(e[:2]) and abs(d[2]-e[2]) <= 7 for e in self.doors)]
+        self.link()
+        for name in [n for n in self.rooms if n not in self.base and not self.links[n]]:
+            del self.rooms[name], saved["rooms"][name]
+        self.fresh = [f for f in self.fresh if f["name"] in self.rooms]
+        self.link()
+
+    def survey(self, seen, spot):
+        """Learn rooms and doors that atlas.json lacks. Returns the names of rooms new since the last look.
+
+        A look counts only from a new place: a true edge then stays put on the map, while whatever the game draws over
+        the minimap moves along with us. A room needs a solid line leading to it: behind a padlock it is dashed."""
+        top, pieces, doors, _, *odd = seen
+        odd = odd[0] if odd else []
+        dr, dx = spot
+        if self.looked and abs(self.looked[1]-dx) < 8 and abs(self.looked[0]-(top-PITCH*dr)) < 8:
+            return []
+        self.looked = top-PITCH*dr, dx
+
+        def steady(v):
+            """The edge most looks agree on, or None."""
+            m = float(np.median(v)) if len(v) >= 5 else None
+            return m if m is not None and sum(abs(x-m) <= 4 for x in v) >= max(5, .6*len(v)) else None
+        new, changed = [], False
+        for k, a, b, cut_l, cut_r, c in [*pieces, *odd]:
+            row, a, b = k+dr, a+dx, b+dx
+            if c == GREY or any(q == row and l-10 < b and a < r+10 for n, (q, l, r) in self.rooms.items() if n in self.base):
+                continue
+            if isinstance(c, tuple):
+                c = chapter(c, self.colors) or c
+                if isinstance(c, tuple) and (max(c) < 55 or max(c) > 150 or max(c)-min(c) < 18):
+                    continue
+            f = next((f for f in self.fresh if f["row"] == row and f["lo"]-10 < b and a < f["hi"]+10), None)
+            if f is None:
+                f = dict(name=None, row=row, lo=a, hi=b, far=([], []), n=0, rgb=[], ch=None, l=[], r=[])
+                self.fresh.append(f)
+            f["n"] += 1
+            # Seen that far by three looks: one blurred picture joins two rooms.
+            f["far"] = sorted([*f["far"][0], a])[:3], sorted([*f["far"][1], b])[-3:]
+            f["lo"], f["hi"] = min(f["lo"], f["far"][0][-1]), max(f["hi"], f["far"][1][0])
+            if not cut_l:
+                f["l"] = f["l"][-14:]+[a]
+            if not cut_r:
+                f["r"] = f["r"][-14:]+[b]
+            if not isinstance(c, tuple):
+                f["ch"] = c
+            else:
+                f["rgb"] = f["rgb"][-14:]+[c]
+            left, right = steady(f["l"]), steady(f["r"])
+            f["lo"], f["hi"] = l, r = f["lo"] if left is None else left, f["hi"] if right is None else right
+            if f["name"] is None:
+                way = any(len(d["x"]) >= 5 and (row == q and min(abs(d["x"][0]-l), abs(d["x"][0]-r)) <= 22 if side == "우"
+                                                else q in (row-1, row) and l < d["x"][0] < r)
+                          for d in self.lines for q, side in [d["at"]])
+                if not way or f["n"] < 8 or r-l < 60 or left is None and right is None:
+                    continue
+                if f["ch"] is None:
+                    rgb = np.median(f["rgb"], 0)
+                    if (np.abs(np.array(f["rgb"])-rgb).max(1) <= 9).mean() < .7:
+                        continue                # no colour of its own: noise
+                    f["ch"] = max(int(part(n)) for n in self.rooms)+1
+                    self.colors[f["ch"]] = self.saved["colors"][str(f["ch"])] = tuple(map(float, rgb))
+                f["name"] = f"{f['ch']}-{1+max((int(n.split('-')[1]) for n in self.rooms if part(n) == str(f['ch'])), default=0)}"
+                new.append(f["name"])
+            room = f["row"], round(l), round(r)
+            old = self.rooms.get(f["name"])
+            if old is None or max(abs(x-y) for x, y in zip(old, room)) > 3:
+                self.rooms[f["name"]] = room
+                self.saved["rooms"][f["name"]] = [*room, left is not None, right is not None]
+                changed = True
+        for k, side, x in doors:
+            row, x = k+dr, x+dx
+            if any(q == row and s == side and abs(u-x) <= 7 for q, s, u in self.doors):
+                continue
+            line = next((d for d in self.lines if d["at"] == (row, side) and abs(d["x"][0]-x) <= 5), None)
+            if line is None:
+                line = dict(at=(row, side), x=[])
+                self.lines.append(line)
+            line["x"] = line["x"][-14:]+[x]
+            if len(line["x"]) < 5:
+                continue
+            x = round(float(np.median(line["x"])))
+            ends = (self.at(row, x), self.at(row+1, x)) if side == "아래" else (self.at(row, x-30), self.at(row, x+30))
+            if all(ends) and set(ends)-self.base:
+                self.doors.append((row, side, x))
+                self.saved["doors"].append([row, side, x])
+                changed = True
+        if changed:
+            self.link()
+        return new
+
     def locate(self, seen, before=None):
         """(row shift, dx): display x + dx = map x. Votes of room edges and doors against the atlas."""
-        _, pieces, doors, _ = seen
+        _, pieces, doors, _, *odd = seen
+        if self.colors and odd:
+            pieces = pieces+[(*p[:5], ch) for p in odd[0] for ch in [chapter(p[5], self.colors)] if ch]
 
         def fits(name, ch):
-            return name == "1-5" if ch == 8 else name != "1-5" and int(name[0]) == ch
+            return name == "1-5" if ch == GREY else name != "1-5" and int(part(name)) == ch
         votes = defaultdict(list)
         for j, (k, a, b, cut_l, cut_r, ch) in enumerate(pieces):
             for n, (row, l, r) in self.rooms.items():
@@ -242,7 +402,8 @@ class Targets:
             if t["dead"] is not None:
                 if marks[j][0] == "적?":
                     continue
-                t["wait"] = round(min(t["wait"] or 1e9, now-t["dead"]))
+                if now-t["dead"] >= BLINK:
+                    t["wait"] = round(min(t["wait"] or 1e9, now-t["dead"]))
                 t["dead"] = None
             t.update(x=x, y=y, seen=now, lost=0, n=min(99, t["n"]+1))
         for j, (kind, sx, sy) in enumerate(marks):

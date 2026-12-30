@@ -14,7 +14,7 @@ from PIL import Image
 import masks
 import sight
 import world
-from hunt import Hunter
+from hunt import MAP_EVERY, Hunter
 from learning import Coach
 from phone import Phone
 
@@ -286,9 +286,10 @@ def extra_close(i):
 
 
 def check_event(i):
-    if score(i[1735:1870,24:200].max(2)<46,masks.DEMON)<.66:
+    y = next((y for y in (1735,1838) if score(i[y:y+135,24:200].max(2)<46,masks.DEMON)>=.66),None)
+    if y is None:
         return
-    tap_px(111,1820)
+    tap_px(111,y+85)
     time.sleep(.65)
     panel = grab()
     if not event_open(panel):
@@ -308,6 +309,27 @@ def check_event(i):
         say("이벤트 시작 버튼 없음")
         tap_px(1321,690)
     time.sleep(.7)
+
+
+def read_map(bot, phone):
+    """Open the big map, tell the hunter who is left, and close it again."""
+    phone.tap(1371, 201)
+    for _ in range(3):
+        time.sleep(.35)
+        i = grab()
+        if world.opened(i):
+            break
+    else:
+        return
+    got = world.expanded(i, bot.atlas)
+    if got:
+        bot.census(*got, time.time())
+        rooms = [bot.atlas.room(x, y) for _, x, y in got[0]]
+        say("지도 확인, 남은 적", len(got[0]), {n: rooms.count(n) for n in bot.atlas.order if n in rooms})
+    else:
+        say("지도 못 읽음")
+    phone.tap(1371, 201)
+    phone.wait(sight.field, 1.5)
 
 
 def half(i):
@@ -440,6 +462,10 @@ def main():
                 coach.data["alert_at"] = now+300
                 coach.data["shop_at"] = now+(3600 if claim_free() else 600)
                 alert, last = 0, time.monotonic()
+            elif calm and now >= bot.map_at-(MAP_EVERY-40 if bot.goal is None else 0):
+                bot.map_at = now+MAP_EVERY
+                read_map(bot, phone)
+                last = time.monotonic()
             elif calm and not args.skip_event and now >= coach.data.get("event_at", 0):
                 phone.release()
                 time.sleep(.3)
@@ -457,18 +483,21 @@ def main():
                 lost = True          # twice 11 s went by like this without a word: keep the first such screen of a run
                 say("위치 못 읽음, 화면 저장", bot.room)
                 Image.fromarray(screen).save(STATE/"unplaced.png")
+                if h is not None:           # 12-31 in 3-2: the capture was readable, the picture the bot had was not kept
+                    Image.fromarray(h).save(STATE/"unplaced_live.png")
+                    seen = world.view(h)
+                    say("직전 위치", bot.spot, "지금 읽기", seen and (bot.atlas.locate(seen, bot.spot), bot.atlas.locate(seen)))
             if closed:
                 say("닫음", closed)
                 if closed == "보상 창":
                     bot.rewarded()
+            elif now-playing > 4 and not relocated and still_field(half(grab())):
+                say("위치 다시 잡음")      # walked elsewhere by the owner or a death, or placed wrongly: look afresh, once
+                bot.forget()
+                relocated, playing = True, now
             elif now-playing > 15:
-                if not relocated and still_field(half(grab())):
-                    say("위치 다시 잡음")      # walked elsewhere by the owner or a death: look afresh, once
-                    bot.forget()
-                    relocated, playing = True, now
-                else:
-                    say("미확인 화면, 중지")     # the launcher starts a fresh run
-                    return
+                say("미확인 화면, 중지")     # the launcher starts a fresh run
+                return
             time.sleep(.7)
             last = time.monotonic()
         if now-saved > 20:

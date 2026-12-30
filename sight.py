@@ -290,8 +290,9 @@ def _peaks(mask, need, r=12):
     return out
 
 
-def icons(m):
+def icons(m, wide=False):
     """Live targets on the minimap crop (vignette already removed): (kind, x, y) in display pixels.
+    `wide`: the crop is the expanded map at minimap scale; positions are then twice the crop's own pixels.
 
     An icon that is cooling down sits on a black disc, darker than these colours, and is not reported."""
     p = m.astype(np.int16)
@@ -299,8 +300,12 @@ def icons(m):
     out = []
 
     def put(kind, x, y):
-        sx, sy = round((MAP[2]+x)*2), round((MAP[0]+y)*2)
-        if sx < 826 and sy < 284 or sx > 1318 and sy < 262:      # weapon legend, map button
+        sx, sy = (round(x*2), round(y*2)) if wide else (round((MAP[2]+x)*2), round((MAP[0]+y)*2))
+        if wide:
+            pass
+        elif sx < 826 and sy < 284 or sx > 1318 and sy < 262:      # weapon legend, map button
+            return
+        elif kind in ("적", "적?") and abs(sx-1008) < 24 and 272 < sy < 306:      # the avatar's own red hat
             return
         if all(abs(sx-a) > 14 or abs(sy-b) > 14 for _, a, b in out):
             out.append((kind, sx, sy))
@@ -320,6 +325,13 @@ def icons(m):
             put("적", (a+c)/2, d-6)
         elif 5 <= w <= 15 and 4 <= h <= 15 and n >= 18 and n > .5*w*h:
             put("적?", cx, cy)       # partly hidden behind the avatar or another icon
+    # The Christmas present in 3-1: its green ribbon cuts the red box into four "enemies".
+    ribbon = (abs(R-30) < 25) & (abs(G-168) < 22) & (abs(B-111) < 22)
+    if ribbon.any():
+        def boxed(x, y):
+            x, y = (x//2, y//2) if wide else (x//2-MAP[2], y//2-MAP[0])
+            return ribbon[max(0, y-10):y+11, max(0, x-10):x+11].sum() >= 25
+        out = [q for q in out if q[0] not in ("적", "적?") or not boxed(*q[1:])]
     for a, b, c, d, n, cx, cy in _blobs((B > 195) & (G > 85) & (G < 175) & (R < 75)):
         w, h = c-a, d-b
         if w >= 26 and h <= 26 and w > 1.45*h:

@@ -35,6 +35,7 @@ class Game:
         self.life, self.back, self.door = life, back, door
         self.t, self.stick_, self.queue, self.past = 1e4, (0, 0), [], []
         self.seen_lag, self.push_lag = seen_lag, push_lag
+        self.skewed = False          # the game took the joystick's middle too far left: left pushes go right
         self.kills, self.visits, self.kind, self.hit_at = 0, [], 0, 0
         self.blink, self.dice = blink, random.Random(1)      # chance per tick that a living enemy's bar goes missing a while
         self.bot = hunt.Hunter(self, Coach(), say=lambda *a: None)
@@ -42,10 +43,15 @@ class Game:
     # the phone's side
     def stick(self, dx, dy):
         d = math.hypot(dx, dy)
-        self.queue.append((self.t+self.push_lag, (dx/d, dy/d)))
+        side = -1 if self.skewed else 1
+        self.queue.append((self.t+self.push_lag, (side*dx/d, dy/d)))
 
     def release(self):
         self.queue.append((self.t+self.push_lag, (0, 0)))
+
+    def lift(self):
+        self.skewed = False
+        self.release()
 
     def open(self, x, y):
         """Is this map point walkable?"""

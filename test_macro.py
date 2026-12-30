@@ -14,6 +14,7 @@ from PIL import Image
 
 import macro as m
 import sight
+import world
 
 DEMO = sorted(glob.glob(str(m.ROOT/"shots"/"demo"/"20261221-230723"/"*.jpg")))
 PAID = range(2340, 2470)        # display rows of the ₩4,400 / ₩39,000 buttons in the 토벌 time-out window
@@ -66,6 +67,52 @@ class Safety(unittest.TestCase):
               patch.object(m, "tap_px") as tap, patch.object(m.time, "sleep")):
             self.assertFalse(m.check_event(i))
             self.assertEqual([c.args for c in tap.call_args_list], [(111, 1820), (1326, 426)])
+
+    def test_event_icon_is_found_at_its_lower_place(self):
+        # 12-30: the icon hung 100 px lower than on 12-21, so the event window was never opened.
+        i = frame(self, "event_low")
+        with (patch.object(m, "grab", return_value=i), patch.object(m, "event_open", return_value=True),
+              patch.object(m, "can_start", return_value=False), patch.object(m, "tap_px") as tap,
+              patch.object(m.time, "sleep")):
+            m.check_event(i)
+            self.assertEqual([c.args for c in tap.call_args_list], [(111, 1923), (1321, 690)])
+
+    def test_the_map_button_does_not_hide_where_we_are(self):
+        # 12-31: at the left end of 4-3 the "+" button covered what is seen of 1-4, which then read as chapter 7.
+        # Once lost there, the position was never found again.
+        path = m.ROOT/"shots"/"lost_4_3.png"
+        if not path.exists():
+            self.skipTest(str(path))
+        with Image.open(path) as img:
+            seen = world.view(np.array(img.convert("RGB")))
+        dr, dx = world.Atlas().locate(seen)
+        self.assertEqual(dr, 2)
+        self.assertAlmostEqual(dx, -1102, delta=4)
+
+    def test_the_expanded_map_shows_who_is_left(self):
+        i = frame(self, "map_open_1231")
+        atlas = world.Atlas()
+        marks, box = world.expanded(i, atlas)
+        near = [round(v) for v in box]
+        self.assertTrue(all(abs(a-b) < 12 for a, b in zip(near, (-51, -946, 1630, 647))), near)
+        rooms = [atlas.room(x, y) for _, x, y in marks]
+        self.assertEqual({n: rooms.count(n) for n in ("1-1", "1-2", "1-3", "1-4", "6-4")},
+                         {"1-1": 6, "1-2": 3, "1-3": 4, "1-4": 3, "6-4": 13})
+        # The Christmas present in 3-1 read as four enemies, its red cut in four by the ribbon: the bot went back to it
+        # for ever. Two real enemies are left there.
+        self.assertEqual(sorted(round(x, -1) for k, x, y in marks if atlas.room(x, y) == "3-1"), [1020, 1310])
+
+    def test_our_own_red_hat_is_no_enemy(self):
+        # 12-30: the avatar's Santa hat read as a red dot in 14 of 53 pictures; the bot kept going back to "it" in 3-1.
+        def dot(x, y):
+            m = np.full((sight.MAP[1]-sight.MAP[0], sight.MAP[3]-sight.MAP[2], 3), 56, np.int16)
+            cy, cx = y//2-sight.MAP[0], x//2-sight.MAP[2]
+            m[cy-5:cy+6, cx-5:cx+6] = (230, 30, 50)
+            return [k for k, *_ in sight.icons(m)]
+        for dx in (-14, 0, 14):
+            self.assertEqual(dot(1008+dx, 364-78), [])
+        self.assertEqual(dot(1008+60, 364-78), ["적"])
+        self.assertEqual(dot(1008, 364+60), ["적"])
 
     def test_a_cleared_room_reads_on_the_video_stream_too(self):
         # 12-26 00:20: the only clue besides a door was a cleared room; the stream's colour fell just outside,

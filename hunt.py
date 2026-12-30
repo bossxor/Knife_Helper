@@ -6,7 +6,7 @@ from statistics import median
 
 import sight
 import world
-from world import BAND, FIELD, HERE, PITCH, SPEED, TALL, span
+from world import BAND, FIELD, HERE, PITCH, SPEED, TALL, part, span
 
 WEAK = {2: 1, 3: 2, 4: 0, 5: 1, 6: 2, 7: 0}      # chapter -> weapon its enemies are weak to
 ROOM_WEAK = {"1-5": 0}      # rooms that differ from their chapter: the grey boss room 1-5 falls to weapon 1 (code 0)
@@ -14,11 +14,12 @@ ROOM_WEAK = {"1-5": 0}      # rooms that differ from their chapter: the grey bos
 
 def weak(room):
     """The weapon a room's enemies are weak to, or None where it is not known."""
-    return ROOM_WEAK.get(room, WEAK.get(int(room[0]))) if room else None
+    return ROOM_WEAK.get(room, WEAK.get(int(part(room)))) if room else None
 SWORD = 21           # map pixels the swords surely reach, the same in every direction; hits were seen up to 24
 STAND = 14           # stand this far from an enemy, on the side of the next one
 FRONT, WALL = 12, 148     # where to stand in a room against bamboos at its upper wall, and pushed against the lower one
 LAG = .16            # seconds between a stick command and its effect on the picture
+MAP_EVERY = 240      # seconds between two looks at the expanded map
 LOOK = 300           # seconds a glance at a piece of a room stays valid
 PIECE = 100          # map pixels per piece of a room
 
@@ -65,10 +66,16 @@ class Hunter:
     def __init__(self, phone, coach, say=print, trace=None):
         self.phone, self.coach, self.say, self.trace = phone, coach, say, trace
         self.atlas = world.Atlas()
+        self.atlas.recall(coach.data.setdefault("map", {}))
         self.targets = world.Targets(coach.data.setdefault("targets", []))
         # 12-29: a false 흑귀 from the player avatar was saved off 1-5 and kept pulling the hunt.
         self.targets.items = [t for t in self.targets.items
                               if t["kind"] != "흑귀" or self.atlas.room(t["x"], t["y"]) == "1-5"]
+        for t in self.targets.items:
+            if t["wait"] and t["wait"] < world.BLINK:       # learned from a blink before 12-30
+                t["wait"] = None
+        self.map_at = 0                         # when to open the expanded map next
+        self.fell = []                          # (when, room) of our deaths in this run
         self.glance = coach.data.setdefault("glance", {})      # "room/piece" -> when it was last on the minimap
         self.closed = coach.data.setdefault("closed", {})      # door -> do not try again before
         self.spot = self.here = self.room = self.goal = self.bar = None
@@ -110,7 +117,22 @@ class Hunter:
             self.note(spot, seen[0], sight.icons(seen[3]), sight.own(h), sight.bars(h), now)
             if self.ticks % 10 == 0:
                 self.gates(seen[0], seen[2])
+            self.explore(seen, spot, h)
         return bool(spot)
+
+    def explore(self, seen, spot, h):
+        """Put rooms the atlas lacks on the map as they come into view, and learn there what their enemies are weak to."""
+        for name in self.atlas.survey(seen, spot):
+            self.say("새 방 배움", name, self.atlas.rooms[name])
+        if self.room and self.room not in self.atlas.base and self.ticks % 10 == 0:
+            kind = sight.legend(h)[1]
+            if kind is not None:
+                reads = self.atlas.saved.setdefault("weak", {}).setdefault(self.room, [0, 0, 0])
+                reads[kind] += 1
+
+    def weak(self, room):
+        reads = self.atlas.saved.get("weak", {}).get(room) if room else None
+        return reads.index(max(reads)) if reads and sum(reads) >= 5 else weak(room)
 
     def note(self, spot, top, marks, own, bars, now):
         """Update position, remembered targets, followed enemies and health."""
@@ -133,7 +155,7 @@ class Hunter:
                 self.recent.append(now)
                 self.coach.count("처치 "+t["kind"])
                 if "level" in t and self.room:
-                    self.last[self.room[0]] = self.last.get(self.room[0], [])[-8:]+[t["level"]]
+                    self.last[part(self.room)] = self.last.get(part(self.room), [])[-8:]+[t["level"]]
         if self.ticks % 5 == 0:
             self.look(top, dr, dx, now)
         if own:
@@ -171,6 +193,39 @@ class Hunter:
                 if t["miss"] > 3:
                     self.targets.items.remove(t)
 
+    def census(self, marks, box, now):
+        """Take the expanded map at its word: who is alive, who is not, and which rooms need no look."""
+        left, top, right, bottom = box
+
+        def inside(x, y):
+            return left+20 < x < right-20 and top+20 < y < bottom-20
+        free = [m for m in marks if m[0] != "흑귀" and self.atlas.room(m[1], m[2])]
+        group = {"무기", "중간보스", "보스", "느낌표"}
+        for t in self.targets.items:
+            if t["kind"] == "흑귀" or not inside(t["hx"], t["hy"]) or not inside(t["x"], t["y"]):
+                continue
+            m = min((m for m in free if m[0] in (t["kind"], "적?") or {m[0], t["kind"]} <= group),
+                    key=lambda m: math.dist(m[1:], (t["x"], t["y"])), default=None)
+            if m and math.dist(m[1:], (t["x"], t["y"])) < 26:
+                free.remove(m)
+                if t["dead"] is not None and now-t["dead"] >= world.BLINK:
+                    t["wait"] = round(min(t["wait"] or 1e9, now-t["dead"]))      # back by now, maybe long since
+                if not t.get("misses") and not t.get("fails"):
+                    t["rest"] = 0
+                t.update(x=m[1], y=m[2], dead=None, seen=now, lost=0, miss=0, n=max(9, t["n"]))
+            elif t["dead"] is None:
+                t["dead"], t["lost"] = now, 0
+            elif now > self.back(t):
+                t["wait"] = round((now-t["dead"])*1.4+40)
+        for kind, x, y in free:
+            if kind != "적?":
+                self.targets.items.append(dict(x=x, y=y, hx=x, hy=y, kind=kind, seen=now, n=9, dead=None, wait=None,
+                                               rest=0, lost=0))
+        for name, (row, _, _) in self.atlas.rooms.items():
+            for x in self.pieces(name):
+                if inside(x, row*PITCH+TALL/2):
+                    self.glance[f"{name}/{x:.0f}"] = round(now)
+
     def follow(self, bars, now):
         """Track enemy bars in map coordinates, measured from the player's own bar."""
         if not self.room or now-self.health_at > .3:
@@ -206,7 +261,7 @@ class Hunter:
             if t:
                 t["level"] = fill
         # Bars of living enemies blink. One that vanished in reach, at a level at which enemies die here, is dead at once.
-        deadly = self.dying(self.room[0])
+        deadly = self.dying(part(self.room))
         # Most die in one hit from full health. Of 590 bars that vanished in reach, 2% were back after .8 s: do not wait on.
         self.foes = [f for f in self.foes if now-f["at"] < (
             .8 if f["d"] < SWORD*1.4 and (not f["target"] or f["target"]["kind"] == "적") else 1.3)]
@@ -270,6 +325,7 @@ class Hunter:
         # The last reading before the jump: near full means the position was misread, not that we died.
         self.well_mid, self.well_wait = False, 0
         self.say("사망, 우물에서 다시 출발", self.room, t["kind"] if t else "", f"체력 {self.health:.2f}")
+        self.fell = [(t, n) for t, n in self.fell if now-t < 600]+[(now, self.room)]
         self.foes, self.live, self.plan, self.boss_at = [], [], None, None
         for boss in self.targets.items:         # however long ago its icon was seen: we may have died while not looking
             if boss["kind"] == "흑귀" and self.room == self.atlas.room(boss["x"], boss["y"]):
@@ -306,7 +362,7 @@ class Hunter:
     def back(self, t):
         """When a dead target is expected again."""
         home = self.atlas.room(t["hx"], t["hy"]) or "7-1"
-        return t["dead"]+(t["wait"] or (120+120*int(home[0]) if t["kind"] == "적" else 600))
+        return t["dead"]+(t["wait"] or (120+120*int(part(home)) if t["kind"] == "적" else 600))
 
     def dying(self, chapter):
         """Health at which packs here have died. A blink near full health is not a kill."""
@@ -314,7 +370,10 @@ class Hunter:
         return ends[len(ends)*3//4] if len(ends) > 2 else .2
 
     def barred(self, name, now):
-        """The black boss in there is left for later: it killed us or outlasted us, whatever else we come for."""
+        """Left for later, whatever else we come for: the room killed us twice in ten minutes, or its black boss
+        killed or outlasted us."""
+        if sum(n == name and now-t < 600 for t, n in self.fell) >= 2:
+            return True
         return name == "1-5" and any(t["kind"] == "흑귀" and t["rest"] > now
                                     and self.atlas.room(t["x"], t["y"]) == "1-5"
                                     for t in self.targets.items)
@@ -364,7 +423,7 @@ class Hunter:
         # A 무기 icon on the way still does not outrank the numbered goal.
         # A target left for later holds us only while the swords reach it anyway.
         if self.room and not self.barred(self.room, now) and (
-                any(f["skip"] < now and f["fill"] > self.dying(self.room[0])
+                any(f["skip"] < now and f["fill"] > self.dying(part(self.room))
                     and (not f["target"] or f["target"]["kind"] != "무기" and (f["target"]["rest"] <= now
                          or f["d"] < SWORD*1.15 and not self.beyond(f, now))) for f in self.foes)
                 or self.room in routes and self.stops_in(self.room, now)):
@@ -374,7 +433,7 @@ class Hunter:
         # every second on the way.
         if self.goal and self.goal != self.room and self.goal in routes:
             stops = self.stops_in(self.goal, now)
-            if any(s.why for s in stops) or stops and self.room and self.goal[0] != self.room[0]:
+            if any(s.why for s in stops) or stops and self.room and part(self.goal) != part(self.room):
                 return self.goal
             # A marker missed for a few frames is marked dead, so the room looks empty and the goal
             # jumped 3-1/3-2 every 0.3s on 12-27 18:16. Keep walking there while it was just seen.
@@ -387,13 +446,13 @@ class Hunter:
         if self.room:
             k = order.index(self.room)
             unseen = next((n for n in order[k+1:]
-                           if n[0] == self.room[0] and n not in self.entered and n in routes
+                           if part(n) == part(self.room) and n not in self.entered and n in routes
                            and not self.barred(n, now)), None)
             if unseen:
                 return unseen
         # Before leaving the chapter, a known enemy left behind in it comes first. Earlier chapters wait for the
         # tour to come round again: their respawns pulled the bot back to 1-1 and 5 to 7 were never reached.
-        live = next((n for n in order if self.room and n[0] == self.room[0]
+        live = next((n for n in order if self.room and part(n) == part(self.room)
                      and n in routes and any(s.why for s in self.stops_in(n, now))), None)
         if live:
             return live
@@ -469,6 +528,7 @@ class Hunter:
             return
         self.jam = self.jam+1 if now-self.jam_at < 6 else 1
         self.jam_at = now
+        self.phone.lift()          # the game may have the middle of the joystick somewhere else
         vx, vy = held[-1][1:]
         turn = 1 if self.jam % 2 else -1
         self.side = now+.18+.08*self.jam, -vy*turn, vx*turn
@@ -616,7 +676,7 @@ class Hunter:
         if s.why is None:
             self.glance[f"{self.room}/{s[0]:.0f}"] = round(now)
             return False
-        deadly = self.dying((self.room or " ")[0])
+        deadly = self.dying(part(self.room or " "))
         gone = next((f for f in self.foes if f.get("target") is s.why), None)
         # A living bar that blinked is still here. Do not mark the stop empty.
         if gone and gone["fill"] > deadly:
@@ -641,7 +701,7 @@ class Hunter:
         if t and foe["hurt"]:
             t.pop("misses", None)
         # A bar still in full view gets longer: it may only have blinked, or be slow to drop.
-        alive = foe["fill"] > self.dying((self.room or " ")[0]) and now-foe["at"] < .4
+        alive = foe["fill"] > self.dying(part(self.room or " ")) and now-foe["at"] < .4
         if idle > (10 if alive else 5):
             foe["skip"] = now+20
             if t and t["rest"] <= now:
@@ -697,7 +757,9 @@ class Hunter:
         if t is None:
             return self.push(0, 0, now)
         name = self.atlas.room(t["hx"], t["hy"])
-        if name and name != self.room and self.travel(name, now):
+        if name != self.room:
+            if not name or not self.travel(name, now):
+                self.push(0, 0, now)
             return
         self.steer(t["hx"], t["hy"], now, near=120)
 
@@ -717,7 +779,7 @@ class Hunter:
             self.blind = math.inf                # once, until it can be read again
         if now < self.swap_at or self.kind is None:
             return False
-        want = weak(self.room) if self.goal == self.room else None
+        want = self.weak(self.room) if self.goal == self.room else None
         if special:
             marks, seen = (special["marks"].most_common(1) or [((0,), 0)])[0]
             if seen < 3:

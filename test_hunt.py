@@ -1,4 +1,5 @@
 """The hunter in a pretend game, and its pure bookkeeping."""
+import json
 import math
 import unittest
 from unittest.mock import patch
@@ -184,6 +185,62 @@ class Moving(unittest.TestCase):
         g.run(12)
         self.assertIsNotNone(g.enemies[0]["dead"])
 
+class Census(unittest.TestCase):
+    """What the expanded map shows replaces what we only believed."""
+    def setUp(self):
+        self.g = simulate.Game([], at=(1000, 2*world.PITCH+70))
+        self.g.run(.3)
+        self.bot, self.now = self.g.bot, self.g.t
+
+    def target(self, x, dead=None, **more):
+        t = dict(x=x, y=60, hx=x, hy=60, kind="적", seen=self.now-500, n=9, dead=dead, wait=9000, rest=0, lost=0, **more)
+        self.bot.targets.items.append(t)
+        return t
+
+    def test_enemies_on_the_map_become_targets(self):
+        # 12-31: the owner opened the map and most rooms were full, while the bot still took them for dead.
+        back, gone = self.target(400, dead=self.now-500), self.target(700)
+        far = self.target(3000)
+        self.bot.census([("적", 404, 62), ("적", 900, 100), ("적?", 1000, 100)], (0, -500, 1600, 600), self.now)
+        self.assertIsNone(back["dead"])
+        self.assertEqual(back["wait"], 500)
+        self.assertEqual(gone["dead"], self.now)
+        self.assertIsNone(far["dead"])               # outside the part shown
+        self.assertEqual(sorted(s[0] for s in self.bot.stops_in("1-1", self.now)), [404, 900])
+        self.assertEqual(self.bot.kills, 0)
+
+    def test_rooms_shown_empty_are_not_visited_to_look(self):
+        self.assertTrue(self.bot.stops_in("1-2", self.now))
+        self.bot.census([], (0, -500, 1600, 600), self.now)
+        self.assertEqual(self.bot.stops_in("1-2", self.now), [])
+        self.assertTrue(self.bot.stops_in("7-3", self.now))
+
+    def test_an_enemy_too_strong_for_us_stays_left_for_later(self):
+        t = self.target(400, misses=2)
+        t["rest"] = self.now+1800
+        self.bot.census([("적", 400, 60)], (0, -500, 1600, 600), self.now)
+        self.assertEqual(self.bot.stops_in("1-1", self.now), [])
+
+
+class StuckFinger(unittest.TestCase):
+    def test_a_shifted_joystick_is_let_go_and_taken_again(self):
+        # 12-30 23:49: in 3-2 the joystick's middle sat 280 px too far left. Every push left ran into the right wall for
+        # two minutes, two good doors were closed, and only lifting the finger put it right.
+        g = simulate.Game([("적", x, 2*world.PITCH+70) for x in (1550, 1650)], at=(1890, 2*world.PITCH+70))
+        g.skewed = True
+        g.run(15)
+        self.assertEqual(g.kills, 2)
+        self.assertEqual(g.bot.closed, {})
+
+    def test_does_not_push_a_wall_towards_a_room_without_a_way(self):
+        g = simulate.Game([], at=(1800, 2*world.PITCH+70))
+        g.run(.3)
+        g.bot.targets.items = [dict(x=500, y=60, hx=500, hy=60, kind="적", seen=g.t, n=9, dead=g.t, wait=None, rest=0, lost=0)]
+        g.bot.closed.update({str(d): g.t+1800 for d in ATLAS.doors})
+        g.bot.idle(g.t)
+        self.assertEqual(g.bot.pushed[-1][1:], (0, 0))
+
+
 class Packs(unittest.TestCase):
     """One red dot is a whole pack, drawn nearer to the middle of the room than its enemies stand."""
 
@@ -266,6 +323,7 @@ class Place(unittest.TestCase):
         bot = simulate.Game([], at=(760, 172)).run(.1).bot
         with (patch.multiple(hunt.sight, icons=lambda m: [], own=lambda h: None, bars=lambda h: []),
               patch.object(hunt.world, "view", lambda h: (h[0], h[1], [], None)),
+              patch.object(bot.atlas, "survey", lambda seen, spot: []),        # these pictures hold no room pieces
               patch.object(bot.atlas, "locate", lambda seen, before: seen[1])):
             self.assertTrue(bot.sense((192, (0, -248)), 1))
             self.assertTrue(bot.sense((370, (1, -248)), 1.03))
@@ -323,6 +381,38 @@ class Place(unittest.TestCase):
         late["dead"] = g.t
         self.assertEqual(g.bot.next_goal(g.t), "3-2")
 
+    def test_a_blinking_marker_does_not_teach_a_respawn_time(self):
+        # 12-30: markers in 3-1 that blinked for 2 to 14 s were learned as respawning that fast, so 3-1 always had
+        # something due: 13% of the time went there, with 423 goal swaps back and forth in 171 minutes.
+        t = dict(x=1000, y=60, hx=1000, hy=60, kind="적", seen=100, n=9, dead=100, wait=None, rest=0, lost=0)
+        seen = [("적", 1000, 260)]
+        targets = world.Targets([t])
+        targets.update(seen, 200, 0, 0, 104)
+        self.assertIsNone(t["dead"])
+        self.assertIsNone(t["wait"])
+        t.update(dead=200)
+        targets.update(seen, 200, 0, 0, 340)
+        self.assertEqual(t["wait"], 140)
+
+    def test_learned_blinks_are_dropped_on_start(self):
+        coach = simulate.Coach()
+        coach.data["targets"] = [dict(x=1000, y=2*world.PITCH+60, hx=1000, hy=2*world.PITCH+60, kind="적", seen=1, n=9,
+                                      dead=1, wait=w, rest=0, lost=0) for w in (2, 140)]
+        bot = hunt.Hunter(None, coach, say=lambda *a: None)
+        self.assertEqual([t["wait"] for t in bot.targets.items], [None, 140])
+
+    def test_a_room_that_killed_us_twice_is_left_for_a_while(self):
+        # 12-28 to 12-30: 17 deaths in 7-2, up to four in two minutes, each time walking straight back.
+        g = simulate.Game(even("7-2"), at=(3200, world.PITCH+70))
+        g.run(.3)
+        g.bot.health = .1
+        g.bot.died(g.t)
+        self.assertTrue(g.bot.stops_in("7-2", g.t))
+        g.bot.room = "7-2"
+        g.bot.died(g.t+60)
+        self.assertEqual(g.bot.stops_in("7-2", g.t+61), [])
+        self.assertTrue(g.bot.stops_in("7-2", g.t+60+601))
+
     def test_a_respawn_far_behind_does_not_cut_the_tour_short(self):
         # 12-26 00:16: 4-3 was done and the bot went back to 1-1, so 5 to 7 were never reached.
         row, l, r = ATLAS.rooms["4-3"]
@@ -335,6 +425,83 @@ class Place(unittest.TestCase):
                 g.bot.glance[f"{name}/{x:.0f}"] = round(g.t)
         g.bot.goal = "4-3"
         self.assertEqual(g.bot.next_goal(g.t), "5-1")
+
+
+class NewChapter(unittest.TestCase):
+    """Chapters that atlas.json lacks are put on the map while they come into view."""
+    TEAL, PINK = (40.0, 95.0, 90.0), (110.0, 60.0, 95.0)
+    ROOMS = [(1, 3604, 4100, TEAL), (1, 4126, 4500, PINK)]      # to the right of 7-2, which ends at 3578
+
+    def walk(self, atlas, rooms, shift=0, solid=True, a=3300, b=4300):
+        """Pass along the row, seeing 372 map pixels to either side."""
+        new = []
+        for x in range(a, b, 20):
+            l, r, dx = x-372, x+372, x-world.HERE[0]
+            pieces = [(0, max(l, 2866)-dx, min(r, 3578)-dx, l > 2866, r < 3578, 7)] if l < 3578 else []
+            odd = [(0, max(l, p)-dx, min(r, q)-dx, l > p, r < q, rgb) for _, p, q, rgb in rooms if l < q-20 and p+20 < r]
+            odd = [(k, u+shift*dx, v+shift*dx, cl, cr, rgb) for k, u, v, cl, cr, rgb in odd]
+            doors = [(0, "우", u-dx) for u in (3591, 4113) if solid and l < u < r]
+            new += atlas.survey((300, pieces, doors, None, odd), (1, dx))
+        return new
+
+    def fresh(self, saved=None):
+        atlas = world.Atlas()
+        atlas.recall({} if saved is None else saved)
+        return atlas
+
+    def test_learns_rooms_doors_and_the_way_there(self):
+        saved = {}
+        atlas = self.fresh(saved)
+        self.assertEqual(self.walk(atlas, self.ROOMS), ["8-1", "9-1"])
+        self.assertEqual(atlas.rooms["8-1"], (1, 3604, 4100))
+        self.assertEqual(atlas.rooms["9-1"], (1, 4126, 4500))
+        self.assertIn("9-1", atlas.routes(736, 60))
+        self.assertEqual(atlas.order[-3:], ["7-3", "8-1", "9-1"])
+        again = self.fresh(json.loads(json.dumps(saved)))       # the next run
+        self.assertEqual((again.rooms, again.colors), (atlas.rooms, atlas.colors))
+        self.assertIn("9-1", again.routes(736, 60))
+        self.assertEqual(self.walk(again, self.ROOMS), [])
+
+    def test_learned_colour_places_us_in_the_new_room(self):
+        atlas = self.fresh()
+        self.walk(atlas, self.ROOMS)
+        seen = (300, [], [], None, [(0, 700, 1196, False, False, self.TEAL)])
+        self.assertEqual(atlas.locate(seen), (1, 2904))
+
+    def test_locked_grey_areas_and_things_that_move_along_are_not_rooms(self):
+        for rooms, shift in (([(1, 3604, 4100, (41.0, 39.0, 39.0))], 0), (self.ROOMS, 1)):
+            atlas = self.fresh()
+            self.assertEqual(self.walk(atlas, rooms, shift), [])
+            self.assertEqual(set(atlas.rooms), atlas.base)
+
+    def test_a_dashed_line_is_no_way(self):
+        atlas = self.fresh()
+        self.walk(atlas, self.ROOMS, solid=False)
+        self.assertNotIn("8-1", atlas.routes(736, 60))
+        # 12-30: the padlock left of 1-4 read as a room of chapter 7, and then 4-3 could not be placed.
+        self.assertEqual(set(atlas.rooms), atlas.base)
+        saved = dict(rooms={"7-4": [1, 52, 169, True, False]})
+        self.assertEqual(set(self.fresh(saved).rooms), atlas.base)
+        self.assertEqual(saved["rooms"], {})
+
+    def test_chapter_ten_comes_after_nine(self):
+        atlas = self.fresh(dict(rooms={"10-1": [1, 4126, 4500, True, True], "9-1": [1, 3604, 4100, True, True]},
+                                doors=[[1, "우", 3591], [1, "우", 4113]]))
+        self.assertEqual(atlas.order[-3:], ["7-3", "9-1", "10-1"])
+        self.assertEqual(world.part("10-1"), "10")
+        self.assertIsNone(hunt.weak("10-1"))
+
+    def test_hunts_in_a_learned_room_with_the_weapon_shown_there(self):
+        saved = {}
+        self.walk(self.fresh(saved), self.ROOMS)
+        saved["weak"] = {"8-1": [0, 0, 9]}
+        real = simulate.Coach
+        with patch.object(simulate, "Coach", side_effect=lambda: (lambda c: (c.data.update(map=saved), c)[1])(real())):
+            g = simulate.Game([("적", x, world.PITCH+70) for x in (3700, 3850, 4000)], at=(3500, world.PITCH+70))
+        g.atlas = g.bot.atlas
+        self.assertEqual(g.bot.weak("8-1"), 2)
+        g.run(60)
+        self.assertEqual(g.kills, 3)
 
 
 class BlackBoss(unittest.TestCase):

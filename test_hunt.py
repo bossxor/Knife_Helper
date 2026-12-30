@@ -185,6 +185,59 @@ class Moving(unittest.TestCase):
         g.run(12)
         self.assertIsNotNone(g.enemies[0]["dead"])
 
+class ChapterEight(unittest.TestCase):
+    def test_every_room_is_on_the_map_and_can_be_reached(self):
+        routes = ATLAS.routes(736, 60)
+        self.assertEqual([n for n in ATLAS.order if world.part(n) == "8"], ["8-1", "8-2", "8-3", "8-4"])
+        self.assertEqual([n for n in ATLAS.order if n not in routes], [])
+
+
+class OnTheWay(unittest.TestCase):
+    def test_a_fight_on_the_way_does_not_forget_the_far_chapter(self):
+        # 12-31 00:38: 6 was done and the bot left for 7-1, met an enemy in 1-2 and started over from 1-1: 7 and 8 stayed full.
+        g = simulate.Game([], at=(600, -world.PITCH+70))
+        g.run(.3)
+        bot, now = g.bot, g.t
+        bot.entered.update(ATLAS.order)
+        for name in ATLAS.order:
+            for x in bot.pieces(name):
+                bot.glance[f"{name}/{x:.0f}"] = round(now)
+
+        def enemy(x, y):
+            t = dict(x=x, y=y, hx=x, hy=y, kind="적", seen=now, n=9, dead=None, wait=None, rest=0, lost=0)
+            bot.targets.items.append(t)
+            return t
+        enemy(2500, world.PITCH+70)                 # 7-1
+        enemy(500, 70)                              # 1-1
+        here = enemy(700, -world.PITCH+70)          # 1-2, where we are
+        here["dead"] = now
+        bot.goal = "6-4"
+        bot.goal = bot.next_goal(now)
+        bot.goal = "7-1"
+        bot.bound = "7-1"
+        here["dead"] = None
+        bot.goal = bot.next_goal(now)
+        self.assertEqual(bot.goal, "1-2")
+        here["dead"] = now
+        self.assertEqual(bot.next_goal(now), "7-1")
+        bot.fell = [(now, "7-1")]*2                 # it killed us twice: not now
+        self.assertEqual(bot.next_goal(now), "1-1")
+
+    def test_the_tour_sets_the_far_goal(self):
+        g = simulate.Game([], at=(0, -2*world.PITCH+70))
+        g.run(.3)
+        bot, now = g.bot, g.t
+        bot.entered.update(ATLAS.order)
+        for name in ATLAS.order:
+            for x in bot.pieces(name):
+                bot.glance[f"{name}/{x:.0f}"] = round(now)
+        bot.targets.items.append(dict(x=2500, y=world.PITCH+70, hx=2500, hy=world.PITCH+70, kind="적", seen=now, n=9,
+                                      dead=None, wait=None, rest=0, lost=0))
+        bot.goal = "6-4"
+        self.assertEqual(bot.next_goal(now), "7-1")
+        self.assertEqual(bot.bound, "7-1")
+
+
 class Census(unittest.TestCase):
     """What the expanded map shows replaces what we only believed."""
     def setUp(self):
@@ -452,14 +505,14 @@ class NewChapter(unittest.TestCase):
     def test_learns_rooms_doors_and_the_way_there(self):
         saved = {}
         atlas = self.fresh(saved)
-        self.assertEqual(self.walk(atlas, self.ROOMS), ["8-1", "9-1"])
-        self.assertEqual(atlas.rooms["8-1"], (1, 3604, 4100))
-        self.assertEqual(atlas.rooms["9-1"], (1, 4126, 4500))
-        self.assertIn("9-1", atlas.routes(736, 60))
-        self.assertEqual(atlas.order[-3:], ["7-3", "8-1", "9-1"])
+        self.assertEqual(self.walk(atlas, self.ROOMS), ["9-1", "10-1"])
+        self.assertEqual(atlas.rooms["9-1"], (1, 3604, 4100))
+        self.assertEqual(atlas.rooms["10-1"], (1, 4126, 4500))
+        self.assertIn("10-1", atlas.routes(736, 60))
+        self.assertEqual(atlas.order[-3:], ["8-4", "9-1", "10-1"])
         again = self.fresh(json.loads(json.dumps(saved)))       # the next run
         self.assertEqual((again.rooms, again.colors), (atlas.rooms, atlas.colors))
-        self.assertIn("9-1", again.routes(736, 60))
+        self.assertIn("10-1", again.routes(736, 60))
         self.assertEqual(self.walk(again, self.ROOMS), [])
 
     def test_learned_colour_places_us_in_the_new_room(self):
@@ -477,7 +530,7 @@ class NewChapter(unittest.TestCase):
     def test_a_dashed_line_is_no_way(self):
         atlas = self.fresh()
         self.walk(atlas, self.ROOMS, solid=False)
-        self.assertNotIn("8-1", atlas.routes(736, 60))
+        self.assertNotIn("9-1", atlas.routes(736, 60))
         # 12-30: the padlock left of 1-4 read as a room of chapter 7, and then 4-3 could not be placed.
         self.assertEqual(set(atlas.rooms), atlas.base)
         saved = dict(rooms={"7-4": [1, 52, 169, True, False]})
@@ -487,19 +540,19 @@ class NewChapter(unittest.TestCase):
     def test_chapter_ten_comes_after_nine(self):
         atlas = self.fresh(dict(rooms={"10-1": [1, 4126, 4500, True, True], "9-1": [1, 3604, 4100, True, True]},
                                 doors=[[1, "우", 3591], [1, "우", 4113]]))
-        self.assertEqual(atlas.order[-3:], ["7-3", "9-1", "10-1"])
+        self.assertEqual(atlas.order[-3:], ["8-4", "9-1", "10-1"])
         self.assertEqual(world.part("10-1"), "10")
         self.assertIsNone(hunt.weak("10-1"))
 
     def test_hunts_in_a_learned_room_with_the_weapon_shown_there(self):
         saved = {}
         self.walk(self.fresh(saved), self.ROOMS)
-        saved["weak"] = {"8-1": [0, 0, 9]}
+        saved["weak"] = {"9-1": [0, 0, 9]}
         real = simulate.Coach
         with patch.object(simulate, "Coach", side_effect=lambda: (lambda c: (c.data.update(map=saved), c)[1])(real())):
             g = simulate.Game([("적", x, world.PITCH+70) for x in (3700, 3850, 4000)], at=(3500, world.PITCH+70))
         g.atlas = g.bot.atlas
-        self.assertEqual(g.bot.weak("8-1"), 2)
+        self.assertEqual(g.bot.weak("9-1"), 2)
         g.run(60)
         self.assertEqual(g.kills, 3)
 
@@ -611,6 +664,30 @@ class BlackBoss(unittest.TestCase):
         health[0] = 1.0
         g.run(3)
         self.assertGreater(math.dist((g.x, g.y), (733, 60)), 40)
+
+    def test_a_full_bar_read_a_little_short_does_not_hold_us_at_the_well(self):
+        # 12-31 00:30: full health read .98, and the bot stood beside the well for two minutes with 130 enemies left.
+        g = simulate.Game(even("1-1"), at=(705, 25))
+        g.run(.3)
+        g.bot.health, g.bot.here, g.bot.goal = .98, (705, 25), None
+        g.bot.act(None, g.t)
+        self.assertNotEqual(g.bot.goal, None)
+
+    def test_beside_the_well_it_walks_into_it(self):
+        g = simulate.Game([], at=(705, 25))
+        g.run(.3)
+        g.bot.health, g.bot.here, g.bot.well_mid = .5, (705, 25), False
+        g.bot.act(None, g.t)
+        self.assertGreater(g.bot.pushed[-1][1], .9)
+
+    def test_does_not_wait_for_ever_at_a_well_that_does_not_heal(self):
+        g = simulate.Game(even("1-1"), at=(736, 25))
+        g.run(.3)
+        g.bot.goal = None
+        for k in range(50):
+            g.bot.health, g.bot.here = .5, (736, 25)
+            g.bot.act(None, g.t+k*.5)
+        self.assertNotEqual(g.bot.goal, None)
 
     def test_walks_to_the_well_center_before_waiting(self):
         # 12-29: respawn is the north rim. start2/demo stand near (736, 18);

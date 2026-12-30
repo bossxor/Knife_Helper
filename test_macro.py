@@ -7,6 +7,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -88,6 +89,40 @@ class Safety(unittest.TestCase):
         dr, dx = world.Atlas().locate(seen)
         self.assertEqual(dr, 2)
         self.assertAlmostEqual(dx, -1102, delta=4)
+
+    def test_chapter_eight_is_read_from_the_expanded_map(self):
+        atlas = world.Atlas()
+        marks, _ = world.expanded(frame(self, "map_mid"), atlas)
+        rooms = [atlas.room(x, y) for _, x, y in marks]
+        self.assertGreaterEqual(rooms.count("8-3"), 7)
+        self.assertGreaterEqual(rooms.count("8-1"), 9)
+        self.assertNotIn(None, rooms)
+
+    def test_a_map_still_opening_is_not_believed(self):
+        # 12-31 00:14: read while it was still fading in, the map showed 2 enemies of about 50. The bot took the others
+        # for dead and left chapters 5 to 8 full.
+        full, part = [("적", x, 60) for x in (400, 500, 600)], [("적", 400, 60)]
+        box = -300, -700, 3600, 900
+        reads = [None, (part, box), (full, box), (full, box)]
+        told = []
+        bot = SimpleNamespace(atlas=world.Atlas(), census=lambda marks, box, now: told.append(len(marks)))
+        phone = SimpleNamespace(tap=lambda *a: None, wait=lambda *a: None)
+        with (patch.object(m, "grab"), patch.object(m.world, "opened", return_value=True), patch.object(m.time, "sleep"),
+              patch.object(m.world, "expanded", side_effect=reads), patch.object(m, "swipe_px") as swipe):
+            m.read_map(bot, phone)
+        self.assertEqual(told, [3])
+        swipe.assert_not_called()
+
+    def test_far_chapters_are_dragged_into_view(self):
+        boxes = [(-133, -775, 1548, 818)]*2+[(1050, -620, 2731, 973), (2246, -465, 3927, 1128)]
+        told = []
+        bot = SimpleNamespace(atlas=world.Atlas(), census=lambda marks, box, now: told.append(box))
+        phone = SimpleNamespace(tap=lambda *a: None, wait=lambda *a: None)
+        with (patch.object(m, "grab"), patch.object(m.world, "opened", return_value=True), patch.object(m.time, "sleep"),
+              patch.object(m.world, "expanded", side_effect=[([], b) for b in boxes]), patch.object(m, "swipe_px") as swipe):
+            m.read_map(bot, phone)
+        self.assertEqual(told, boxes[1:])
+        self.assertEqual(swipe.call_count, 2)
 
     def test_the_expanded_map_shows_who_is_left(self):
         i = frame(self, "map_open_1231")

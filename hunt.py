@@ -74,6 +74,7 @@ class Hunter:
         for t in self.targets.items:
             if t["wait"] and t["wait"] < world.BLINK:       # learned from a blink before 12-30
                 t["wait"] = None
+        self.bound = None                       # the room the tour was heading for when something on the way held us
         self.map_at = 0                         # when to open the expanded map next
         self.fell = []                          # (when, room) of our deaths in this run
         self.glance = coach.data.setdefault("glance", {})      # "room/piece" -> when it was last on the minimap
@@ -88,6 +89,7 @@ class Hunter:
         self.bare = {}                          # id of a marker on screen -> since when it shows no health bar
         self.health, self.health_at, self.seen_at = 1.0, 0, 0
         self.well_mid, self.well_wait = False, 0
+        self.well_best = self.well_at = 0       # best health since we came to the well, and when it last rose
         self.levels = deque(maxlen=15)
         self.kind, self.sure = None, False      # weapon in hand; not sure until the first swap of our own
         self.entered = set()                   # rooms walked into this run; a chapter is not left with one unseen
@@ -124,7 +126,7 @@ class Hunter:
         """Put rooms the atlas lacks on the map as they come into view, and learn there what their enemies are weak to."""
         for name in self.atlas.survey(seen, spot):
             self.say("새 방 배움", name, self.atlas.rooms[name])
-        if self.room and self.room not in self.atlas.base and self.ticks % 10 == 0:
+        if self.room and part(self.room) != "1" and weak(self.room) is None and self.ticks % 10 == 0:
             kind = sight.legend(h)[1]
             if kind is not None:
                 reads = self.atlas.saved.setdefault("weak", {}).setdefault(self.room, [0, 0, 0])
@@ -442,6 +444,13 @@ class Hunter:
                     and self.atlas.room(t["hx"], t["hy"]) == self.goal
                     and self.atlas.reachable(self.goal, t["hx"]) for t in self.targets.items):
                 return self.goal
+        # Fights on the way made us forget where the tour was going: 7 and 8 were never reached from 6.
+        if self.bound and self.room and part(self.bound) == part(self.room):
+            self.bound = None                   # there: the rules below know the order inside a chapter
+        if self.bound:
+            if self.bound in routes and self.stops_in(self.bound, now):
+                return self.bound
+            self.bound = None
         # After this room, take the next unseen room of the same chapter. Do not jump back past it.
         if self.room:
             k = order.index(self.room)
@@ -457,8 +466,9 @@ class Hunter:
         if live:
             return live
         k = order.index(self.goal or self.room)
-        return next((n for n in order[k:]+order[:k]
-                     if n in routes and self.stops_in(n, now)), None)
+        self.bound = next((n for n in order[k:]+order[:k]
+                           if n in routes and self.stops_in(n, now)), None)
+        return self.bound
 
     def shut(self, now):
         return {d for d in self.atlas.doors if self.closed.get(str(d), 0) > now or self.missing.get(d, 0) >= 8}
@@ -572,8 +582,14 @@ class Hunter:
         # After dying the well fills health: stand in the middle, leave only when it is full.
         # 12-29: respawn is the north rim. start2/demo stand near (736, 18); south rim y~32.
         # One stick step can cross the middle, so hold once the feet have reached it.
-        if self.here and abs(self.here[0]-733) < 45 and self.here[1] < 80 and self.health < .99:
-            if self.well_mid or self.here[1] >= 23 or math.dist(self.here, (736, 25)) <= 4:
+        # 12-31: a full bar can read .98. And a well that has not healed us in 15 s will not: go on for a minute.
+        thirsty = self.here and abs(self.here[0]-733) < 45 and self.here[1] < 80 and self.health < .97
+        if not thirsty or self.health > self.well_best+.02:
+            self.well_best, self.well_at = self.health if thirsty else 0, now
+        if thirsty and 15 < now-self.well_at < 75:
+            thirsty = False
+        if thirsty:
+            if self.well_mid or self.here[1] >= 23 and abs(self.here[0]-736) <= 8 or math.dist(self.here, (736, 25)) <= 4:
                 self.well_mid = True
                 return self.push(0, 0, now)
             # Picture lag is longer than the walk: pulse, then wait to see the new spot.

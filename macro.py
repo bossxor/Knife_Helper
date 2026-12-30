@@ -312,20 +312,44 @@ def check_event(i):
 
 
 def read_map(bot, phone):
-    """Open the big map, tell the hunter who is left, and close it again."""
-    phone.tap(1371, 201)
-    for _ in range(3):
-        time.sleep(.35)
+    """Open the big map, tell the hunter who is left, chapter after chapter, and close it again."""
+    def look():
         i = grab()
-        if world.opened(i):
+        return world.expanded(i, bot.atlas) if world.opened(i) else None
+
+    def same(p, q):
+        return p and q and len(p[0]) == len(q[0]) and max(abs(a-b) for a, b in zip(p[1], q[1])) < 9
+    phone.tap(1371, 201)
+    time.sleep(.5)
+    got = None
+    for _ in range(6):               # it fades in: believe it once two looks agree
+        last, got = got, look()
+        if same(last, got):
             break
     else:
-        return
-    got = world.expanded(i, bot.atlas)
-    if got:
-        bot.census(*got, time.time())
-        rooms = [bot.atlas.room(x, y) for _, x, y in got[0]]
-        say("지도 확인, 남은 적", len(got[0]), {n: rooms.count(n) for n in bot.atlas.order if n in rooms})
+        got = None
+    east = max(r for _, _, r in bot.atlas.rooms.values() if r < 1e4)-30
+    west = min(l for _, l, _ in bot.atlas.rooms.values() if l > -1e4)+30
+    left, step, seen = {}, 1, got is not None
+    for turn in range(5):
+        if not got:
+            break
+        marks, box = got
+        bot.census(marks, box, time.time())
+        left.update({(round(x/30), round(y/30)): bot.atlas.room(x, y) for _, x, y in marks})
+        if step == 1 and box[2] >= east:
+            step = -1
+            if box[0] <= west or turn:           # the west end was in view, or was passed on the way here
+                break
+        if step == -1 and box[0] <= west or turn == 4:
+            break
+        # The first drag also moves up a little: row 4 lies below what the map shows at first.
+        swipe_px(720+530*step, 900, 720-530*step, 770 if turn == 0 else 900, 300)
+        time.sleep(.2)
+        got = look()
+    if seen:
+        rooms = list(left.values())
+        say("지도 확인, 남은 적", len(rooms), {n: rooms.count(n) for n in bot.atlas.order if n in rooms})
     else:
         say("지도 못 읽음")
     phone.tap(1371, 201)
@@ -465,7 +489,7 @@ def main():
             elif calm and now >= bot.map_at-(MAP_EVERY-40 if bot.goal is None else 0):
                 bot.map_at = now+MAP_EVERY
                 read_map(bot, phone)
-                last = time.monotonic()
+                last, playing = time.monotonic(), time.time()
             elif calm and not args.skip_event and now >= coach.data.get("event_at", 0):
                 phone.release()
                 time.sleep(.3)

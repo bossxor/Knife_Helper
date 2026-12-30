@@ -18,7 +18,7 @@ BAND = 14                    # stay this far inside a room when lining up with a
 BLINK = 60                   # a marker back sooner than this only blinked; the quickest real return took over 90 s
 GREY = -1                    # the "chapter" of the grey boss room 1-5
 COLOR = {1: (61, 90, 59), 2: (106, 61, 34), 3: (59, 87, 112), 4: (61, 73, 116), 5: (90, 50, 79),
-         6: (42, 75, 87), 7: (107, 82, 49), GREY: (92, 92, 92)}
+         6: (42, 75, 87), 7: (107, 82, 49), 8: (71, 50, 95), GREY: (92, 92, 92)}
 
 
 def opened(i):
@@ -49,7 +49,9 @@ def expanded(i, atlas):
             break
         for u, v in runs(np.abs(line-56).max(1) > 7):
             ch = chapter(np.median(line[u+2:v-2], 0)) if v-u > 40 else None
-            if ch:
+            if ch and pieces and pieces[-1][0] == k and pieces[-1][5] == ch and u-pieces[-1][2]*ZOOM < 9:
+                pieces[-1] = (*pieces[-1][:2], v/ZOOM, pieces[-1][3], v >= d-c-2, ch)      # an icon's rim split it
+            elif ch:
                 pieces.append((k, u/ZOOM, v/ZOOM, u <= 2, v >= d-c-2, ch))
     spot = atlas.locate((0, pieces, [], None))
     if not spot:
@@ -329,6 +331,8 @@ class Atlas:
                 hit = {(j, s): d for d, j, s in v if abs(d-dx) <= 5}
                 miss = 0
                 for j, (k, a, b, cut_l, cut_r, ch) in enumerate(pieces):
+                    if ch == GREY:
+                        continue            # a padlock looks grey too, wherever a room is still locked
                     here = [(l, r) for row, l, r in self.rooms.values() if row == k+dr]
                     for side, cut, x in (("l", cut_l, a+dx), ("r", cut_r, b+dx)):
                         miss += not cut and (j, side) not in hit and any(l+8 < x < r-8 for l, r in here)
